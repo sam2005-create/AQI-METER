@@ -8,7 +8,9 @@ export const WAQI = 'https://api.waqi.info';
 
 // A WAQI ground station is used only when it is this close and this fresh.
 // Otherwise the Open-Meteo model estimate for the exact point is used.
-export const RULE = { maxKm: 25, maxAgeH: 3 };
+// offerKm: a working station further than this is not offered as "see nearest station";
+// at that distance its reading says nothing about the spot.
+export const RULE = { maxKm: 25, maxAgeH: 3, offerKm: 150 };
 
 // How long each kind of upstream answer is cached (seconds)
 export const TTL = { feed: 600, bounds: 900, search: 86400, model: 900 };
@@ -145,11 +147,11 @@ export async function stationsNear(env, lat, lon) {
 // - pick:    nearest station that is close AND fresh (the one to show), or null
 // - area:    spread of all close, fresh stations: { count, min, max, km }
 // - stale:   nearest close station when none of them is fresh (explains why the model is used)
-// - nearest: the station to offer as "see nearest station instead"
+// - nearest: the station to offer as "see nearest station instead" (within rule.offerKm), or null
 export function pickStation(list, rule = RULE) {
   const close = list.filter((s) => s.km <= rule.maxKm);
   const fresh = close.filter((s) => s.aqi !== null && s.ageH !== null && s.ageH <= rule.maxAgeH);
-  const live = list.filter((s) => s.aqi !== null);
+  const live = list.filter((s) => s.aqi !== null && s.km <= rule.offerKm);
   let area = null;
   if (fresh.length) {
     const top = fresh.slice(0, 8);

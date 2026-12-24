@@ -114,7 +114,7 @@ test('pickStation: every close station stale -> no pick, explain with the neares
   const r = pickStation([
     { uid: 1, km: 1.2, aqi: null, ageH: 26.4 },
     { uid: 2, km: 3.7, aqi: null, ageH: 26.4 },
-    { uid: 9, km: 230, aqi: 120, ageH: 0.5 },
+    { uid: 9, km: 130, aqi: 120, ageH: 0.5 },
   ]);
   assert.equal(r.pick, null);
   assert.equal(r.area, null);
@@ -123,10 +123,19 @@ test('pickStation: every close station stale -> no pick, explain with the neares
 });
 
 test('pickStation: nothing within range -> no stale reason either', () => {
-  const r = pickStation([{ uid: 9, km: 230, aqi: 120, ageH: 0.5 }]);
+  const r = pickStation([{ uid: 9, km: 130, aqi: 120, ageH: 0.5 }]);
   assert.equal(r.pick, null);
   assert.equal(r.stale, null);
-  assert.equal(r.nearest.km, 230);
+  assert.equal(r.nearest.km, 130);
+});
+
+test('pickStation: a working station 1,133 km away is not offered (Mumbai during the CPCB outage)', () => {
+  const r = pickStation([
+    { uid: 1, km: 2, aqi: null, ageH: 26.4 },
+    { uid: 9, km: 1133, aqi: 95, ageH: 0.5 },
+  ]);
+  assert.equal(r.stale.uid, 1);
+  assert.equal(r.nearest, null);
 });
 
 /* ---------------- bestForPoint end to end (fake upstreams) ---------------- */
@@ -183,7 +192,7 @@ test('bestForPoint: station feed older than the map said -> treated as stale', a
 test('bestForPoint: Bhubaneswar case (no station near) -> model, reason no_station_near', async () => {
   const [lat, lon] = [20.3, 85.82];
   const log = fakeFetch({
-    bounds: (span) => (span < 1 ? [] : [mapEntry(77, lat, lon, 230, 174, 0.9)]),
+    bounds: (span) => (span < 1 ? [] : [mapEntry(77, lat, lon, 130, 174, 0.9)]),
     nominatim: { address: { city: 'Bhubaneswar Municipal Corporation' } },
     search: [],
     model: modelBody(206),
@@ -198,7 +207,7 @@ test('bestForPoint: Bhubaneswar case (no station near) -> model, reason no_stati
 test('bestForPoint: model down and no close station -> the far station, reason model_failed', async () => {
   const [lat, lon] = [20.3, 85.82];
   fakeFetch({
-    bounds: (span) => (span < 1 ? [] : [mapEntry(77, lat, lon, 230, 174, 0.9)]),
+    bounds: (span) => (span < 1 ? [] : [mapEntry(77, lat, lon, 130, 174, 0.9)]),
     feed: (uid) => feedFor(uid, 174, 0.9),
     model: undefined,
   });
@@ -253,5 +262,5 @@ test('version matches in package.json, src/version.js and the page footer', () =
 });
 
 test('rule constants are what the README documents', () => {
-  assert.deepEqual(RULE, { maxKm: 25, maxAgeH: 3 });
+  assert.deepEqual(RULE, { maxKm: 25, maxAgeH: 3, offerKm: 150 });
 });

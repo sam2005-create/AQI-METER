@@ -1,6 +1,6 @@
 {
   "name": "samarth-aqi",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Live AQI web app with a Cloudflare Worker backend",
   "main": "src/worker.js",
   "scripts": {

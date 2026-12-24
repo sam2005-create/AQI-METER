@@ -192,7 +192,7 @@
     <footer class="mt-6 text-[11px] text-white/30 leading-relaxed px-1">
       <p>Data: <span id="credit">World Air Quality Index Project (waqi.info)</span>.</p>
       <p class="mt-1">Values use the US EPA AQI scale. India's CPCB AQI uses different breakpoints, so numbers on Indian government sites can differ.</p>
-      <p class="mt-1">Place search: Open-Meteo geocoding (GeoNames). Live AQI v<span id="appVersion">1.1.0</span></p>
+      <p class="mt-1">Place search: Open-Meteo geocoding (GeoNames). Live AQI v<span id="appVersion">1.1.1</span></p>
     </footer>
   </main>
 
@@ -441,7 +441,7 @@ async function feedNear(lat, lon, placeLabel, prefetched = null) {
   }
   return showModel(near
     ? `No WAQI station within ${maxKm} km (the nearest live one is ${Math.round(near.km)} km away), so this is a model estimate for the exact spot.`
-    : 'No WAQI station found nearby, so this is a model estimate for the exact spot.');
+    : `No working WAQI station within ${r.rule?.offerKm ?? 150} km, so this is a model estimate for the exact spot.`);
 }
 
 // quiet: something is already on screen (the saved last view), so skip the full-screen spinner
