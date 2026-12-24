@@ -122,7 +122,7 @@ try {
     const final = await p.waitFor(atYou, t0);
     const s2 = await p.eval(state);
     await p.shot('2b-gps-slow-final');
-    report(first !== null && first < 6000 && /precise GPS/.test(s1.notice), 'slow GPS -> approximate spot first', `${first} ms · ${s1.label} · "${s1.live}" · ${s1.notice.slice(0, 70)}`);
+    report(first !== null && first < 6000 && /precise (GPS|location)/.test(s1.notice), 'slow GPS -> approximate spot first', `${first} ms · ${s1.label} · "${s1.live}" · ${s1.notice.slice(0, 70)}`);
     report(final !== null, 'slow GPS -> exact reading arrives', `${final} ms · ${s2.label} · AQI ${s2.aqi} · notice: "${s2.notice}"`);
     p.close();
   }

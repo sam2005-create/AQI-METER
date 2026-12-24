@@ -60,7 +60,13 @@ export async function waqi(env, path, ttl) {
   return body.data;
 }
 
-export const stationFeed = (env, uid) => waqi(env, `feed/@${uid}/`, TTL.feed);
+// WAQI answers an unknown id with status "ok" and an error object as data,
+// so check the data really is a station before handing it on.
+export async function stationFeed(env, uid) {
+  const d = await waqi(env, `feed/@${uid}/`, TTL.feed);
+  if (!d || typeof d !== 'object' || d.status === 'error' || d.idx === undefined) throw new HttpError(404, 'No such station.');
+  return d;
+}
 export const search = (env, q) => waqi(env, `search/?keyword=${encodeURIComponent(q)}`, TTL.search);
 
 // Best station for a city name: one with a live number, reported in the last day
@@ -324,6 +330,25 @@ export function shapePlaces(results, hint = '') {
   return [...places.filter(hits), ...places.filter((p) => !hits(p))];
 }
 
+// true for names written in a non-Latin script: दिल्ली, 東京, Москва
+export const nonLatin = (s) => /[^\u0000-\u024f\s\d.,'-]/.test(s);
+
+// OpenStreetMap results in the same shape as shapePlaces gives
+export function shapeOsm(results) {
+  const seen = new Set();
+  return (results || [])
+    .map((r) => ({
+      name: r.name || String(r.display_name || '').split(',')[0],
+      region: r.address?.state || null,
+      country: r.address?.country || null,
+      lat: Math.round(Number(r.lat) * 100) / 100,
+      lon: Math.round(Number(r.lon) * 100) / 100,
+      population: null,
+    }))
+    .filter((p) => p.name && Number.isFinite(p.lat) && Number.isFinite(p.lon))
+    .filter((p) => { const k = `${p.name}|${p.region}|${p.country}`; return !seen.has(k) && seen.add(k); });
+}
+
 export async function places(q) {
   const { name, hint } = placeQuery(q);
   if (name.length < 2) return [];
@@ -332,7 +357,18 @@ export async function places(q) {
     { cf: { cacheTtl: TTL.search, cacheEverything: true } },
   );
   if (!res.ok) throw new HttpError(502, 'Place search did not answer.');
-  return shapePlaces((await res.json()).results, hint).slice(0, 8);
+  const found = shapePlaces((await res.json()).results, hint).slice(0, 8);
+  if (found.length || !nonLatin(q)) return found;
+  // GeoNames search only knows Latin spellings. OpenStreetMap knows local
+  // scripts, so ask it for those (cached a day, inside its usage policy).
+  const osm = await fetch(
+    `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=jsonv2&limit=8&addressdetails=1&accept-language=en&featureType=settlement`,
+    {
+      headers: { 'user-agent': 'samarth-aqi/1.0 (+https://samarth-aqi.samarth0205.workers.dev)' },
+      cf: { cacheTtl: TTL.search, cacheEverything: true },
+    },
+  ).catch(() => null);
+  return osm?.ok ? shapeOsm(await osm.json()) : [];
 }
 
 /* ---------------- helpers ---------------- */

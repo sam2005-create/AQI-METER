@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 
 import {
   RULE, kmBetween, coord, stationAt, dedupe, pickStation,
-  bestForPoint, placeQuery, shapePlaces, places,
+  bestForPoint, placeQuery, shapePlaces, places, nonLatin, stationFeed,
 } from '../src/sources.js';
 import { VERSION } from '../src/version.js';
 
@@ -250,6 +250,32 @@ test('places: asks the geocoder by name only and returns at most 8', async () =>
   assert.equal(out[0].region, 'Odisha');
   assert.ok(log.calls[0].includes('name=Cuttack&'), log.calls[0]);
   assert.deepEqual(await places('x'), []);
+});
+
+test('places: a name in a local script falls back to OpenStreetMap', async () => {
+  const log = fakeFetch({
+    geocode: {},                                   // GeoNames finds nothing for दिल्ली
+    nominatim: [
+      { name: 'Delhi', lat: '28.6328', lon: '77.2197', address: { state: 'Delhi', country: 'India' } },
+      { name: 'Delhi', lat: '28.6664', lon: '77.2169', address: { state: 'Delhi', country: 'India' } },   // same place twice
+    ],
+  });
+  const out = await places('दिल्ली');
+  assert.deepEqual(out, [{ name: 'Delhi', region: 'Delhi', country: 'India', lat: 28.63, lon: 77.22, population: null }]);
+  assert.ok(log.calls.some((u) => u.includes('nominatim.openstreetmap.org/search')));
+});
+
+test('places: a Latin name with no match does not ask OpenStreetMap', async () => {
+  const log = fakeFetch({ geocode: {} });
+  assert.deepEqual(await places('Zzyzxq'), []);
+  assert.ok(!log.calls.some((u) => u.includes('nominatim')));
+  assert.equal(nonLatin('São Paulo, Brazil'), false);
+  assert.equal(nonLatin('東京'), true);
+});
+
+test('stationFeed: an unknown id is a clean 404, not an empty card', async () => {
+  globalThis.fetch = async () => new Response(JSON.stringify({ status: 'ok', data: { status: 'error', msg: 'Unknown ID' } }));
+  await assert.rejects(stationFeed(env, 999999999), (e) => e.status === 404);
 });
 
 /* ---------------- version ---------------- */

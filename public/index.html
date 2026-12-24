@@ -14,6 +14,8 @@
   <meta name="format-detection" content="telephone=no">
 
   <title>Live AQI</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-32.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
 
   <!-- Tailwind, prebuilt into a small static file (npm run css), so the page is styled the moment it opens -->
   <link rel="stylesheet" href="/app.css">
@@ -55,11 +57,19 @@
     .hist-tab { padding: 2px 10px; border-radius: 9999px; color: rgba(255,255,255,.5); }
     .hist-tab.on { background: rgba(255,255,255,.12); color: #fff; }
     #histTip { pointer-events: none; transition: opacity .12s; }
+    /* mouse and keyboard (Windows, Mac): hover and focus feedback; phones never see it */
+    @media (hover: hover) {
+      button.glass:hover { background: rgba(255, 255, 255, 0.09); }
+      #results li[tabindex]:hover { background: rgba(255, 255, 255, 0.06); }
+      #otherSource:hover { color: #bae6fd; }
+    }
+    #results li[tabindex]:focus { background: rgba(255, 255, 255, 0.1); outline: none; }
+    button:focus-visible { outline: 2px solid rgba(255, 255, 255, .6); outline-offset: 2px; }
   </style>
 </head>
 
 <body class="text-white min-h-screen">
-  <main class="max-w-md mx-auto px-4 pb-8">
+  <main class="max-w-md md:max-w-2xl lg:max-w-6xl mx-auto px-4 lg:px-8 pb-8">
 
     <!-- ===== Header ===== -->
     <header class="flex items-center justify-between pt-4 pb-3">
@@ -68,14 +78,20 @@
         <p class="text-xs text-white/40">WAQI ground stations + Open-Meteo estimates</p>
       </div>
       <div class="flex gap-2">
+        <!-- shown by Chrome/Edge on Windows, Mac and Android when the app can be installed -->
+        <button id="btnInstall" class="hidden glass h-10 w-10 sm:w-auto sm:px-4 rounded-full text-sm items-center justify-center gap-1.5 whitespace-nowrap active:scale-95 transition" aria-label="Install app">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/></svg>
+          <span class="hidden sm:inline">Install app</span>
+        </button>
         <button id="btnRefresh" class="glass w-10 h-10 rounded-full grid place-items-center active:scale-95 transition" aria-label="Refresh">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h5M20 20v-5h-5M5.1 15a7 7 0 0 0 12.4 2M18.9 9A7 7 0 0 0 6.5 7"/></svg>
         </button>
       </div>
     </header>
 
+    <div class="lg:flex lg:items-center lg:gap-4">
     <!-- ===== Search ===== -->
-    <form id="searchForm" class="relative" autocomplete="off">
+    <form id="searchForm" class="relative lg:flex-1" autocomplete="off">
       <div class="glass rounded-2xl flex items-center px-3">
         <svg class="w-5 h-5 text-white/40 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="m20 20-3.5-3.5"/></svg>
         <input id="searchInput" type="search" enterkeyhint="search" placeholder="Any city, town or station: Cuttack, Paris..."
@@ -86,7 +102,7 @@
     </form>
 
     <!-- ===== Quick-select chips ===== -->
-    <div class="flex gap-2 mt-3 overflow-x-auto no-scrollbar">
+    <div class="flex gap-2 mt-3 lg:mt-0 lg:shrink-0 overflow-x-auto no-scrollbar">
       <button data-chip="gps" class="chip glass shrink-0 rounded-full px-4 py-2 text-sm flex items-center gap-1.5 active:scale-95 transition">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path stroke-linecap="round" d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
         Current GPS
@@ -95,9 +111,13 @@
       <button data-chip="delhi" class="chip glass shrink-0 rounded-full px-4 py-2 text-sm active:scale-95 transition">Delhi / NCR</button>
     </div>
 
+    </div>
+
     <!-- ===== Error / notice banner ===== -->
     <div id="notice" class="hidden mt-4 rounded-2xl px-4 py-3 text-sm border fade-in"></div>
 
+    <div class="lg:grid lg:grid-cols-2 lg:gap-6 lg:items-start">
+    <div class="lg:sticky lg:top-4">
     <!-- ===== AQI hero card ===== -->
     <section id="hero" class="hidden relative overflow-hidden glass rounded-3xl p-6 mt-4 fade-in">
       <div id="heroGlow" class="hero-glow"></div>
@@ -153,7 +173,9 @@
         </div>
       </div>
     </section>
+    </div>
 
+    <div>
     <!-- ===== Pollutant breakdown ===== -->
     <section id="pollutants" class="hidden mt-4 fade-in">
       <div class="flex items-baseline justify-between px-1 mb-2">
@@ -182,17 +204,19 @@
         </div>
       </div>
       <p id="histSummary" class="text-[12px] text-white/60 mt-2 tabular-nums">Loading...</p>
-      <div id="histChart" class="relative mt-3 select-none" style="height:180px; touch-action: pan-y;">
+      <div id="histChart" class="relative mt-3 select-none h-[180px] lg:h-[240px]" style="touch-action: pan-y;">
         <div id="histTip" class="absolute top-0 z-10 opacity-0 rounded-lg bg-black/85 border border-white/10 px-2 py-1 text-[11px] leading-snug whitespace-nowrap"></div>
       </div>
       <p id="histNote" class="text-[10px] text-white/35 mt-2 leading-relaxed"></p>
     </section>
+    </div>
+    </div>
 
     <!-- ===== Footer / attribution (WAQI asks apps to credit the data source) ===== -->
     <footer class="mt-6 text-[11px] text-white/30 leading-relaxed px-1">
       <p>Data: <span id="credit">World Air Quality Index Project (waqi.info)</span>.</p>
       <p class="mt-1">Values use the US EPA AQI scale. India's CPCB AQI uses different breakpoints, so numbers on Indian government sites can differ.</p>
-      <p class="mt-1">Place search: Open-Meteo geocoding (GeoNames). Live AQI v<span id="appVersion">1.1.1</span></p>
+      <p class="mt-1">Place search: Open-Meteo geocoding (GeoNames). Live AQI v<span id="appVersion">1.2.0</span></p>
     </footer>
   </main>
 
@@ -217,6 +241,13 @@ const STORE_VIEW = 'aqi.view';           // last reading shown, painted straight
 const GPS_PATIENCE_MS = 3000;            // after this, show an approximate spot while GPS keeps trying
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const round2 = (v) => Math.round(v * 100) / 100;
+
+/* ---------- which device this is ----------
+   iPhone/iPad need the home-screen workarounds below; Windows, Mac and
+   Android browsers ask for location normally and can install the app. */
+const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const IS_ANDROID = /Android/.test(navigator.userAgent);
+const IS_WINDOWS = /Windows/.test(navigator.userAgent);
 
 /* ---------- small helpers ---------- */
 const $ = (id) => document.getElementById(id);
@@ -251,12 +282,17 @@ const POLLUTANTS = [
 const POLLUTANT_NAME = Object.fromEntries(POLLUTANTS.map(p => [p.key, p.name]));
 
 /* ---------- UI state helpers ---------- */
-function showLoader(text = 'Fetching air quality...') { $('loaderText').textContent = text; $('loader').classList.remove('hidden'); }
+// background: an automatic refresh is running, so keep the reading on screen (no full-screen spinner)
+let background = false;
+function showLoader(text = 'Fetching air quality...') {
+  if (background && !$('hero').classList.contains('hidden')) return;
+  $('loaderText').textContent = text; $('loader').classList.remove('hidden');
+}
 function hideLoader() { $('loader').classList.add('hidden'); }
 
 function notice(msg, kind = 'error') {
   const el = $('notice');
-  if (!msg) { el.classList.add('hidden'); return; }
+  if (!msg) { el.classList.add('hidden'); el.textContent = ''; return; }
   el.className = 'mt-4 rounded-2xl px-4 py-3 text-sm border fade-in ' +
     (kind === 'error' ? 'bg-red-500/10 border-red-500/30 text-red-200' : 'bg-amber-400/10 border-amber-400/30 text-amber-100');
   el.textContent = msg;
@@ -303,14 +339,25 @@ function getPosition({ timeout, maximumAge }) {
   return new Promise((resolve, reject) => {
     if (!('geolocation' in navigator)) return reject(new Error('This browser has no location support.'));
     navigator.geolocation.getCurrentPosition(resolve, (e) => {
-      const why = e.code !== 1
-        ? 'Could not get your location right now.'
-        : isStandalone()
-          ? 'iPhone blocked location for the home-screen app (it has its own permission, separate from Safari). Fix: Settings > Privacy & Security > Location Services > Safari Websites > While Using the App. If that is already set, delete this icon, add it again from Safari, open it and tap Current GPS, then Allow.'
-          : 'Location permission is off. On iPhone: Settings > Privacy & Security > Location Services > Safari Websites > While Using the App, then tap Current GPS again.';
-      reject(Object.assign(new Error(why), { denied: e.code === 1 }));
+      reject(Object.assign(new Error(locationError(e.code)), { denied: e.code === 1 }));
     }, { enableHighAccuracy: false, timeout, maximumAge });
   });
+}
+
+// What went wrong with location, and how to fix it on this device.
+// code: 1 permission denied, 2 position unavailable, 3 timed out
+function locationError(code) {
+  if (code === 1) {
+    if (IS_IOS) return isStandalone()
+      ? 'iPhone blocked location for the home-screen app (it has its own permission, separate from Safari). Fix: Settings > Privacy & Security > Location Services > Safari Websites > While Using the App. If that is already set, delete this icon, add it again from Safari, open it and tap Current GPS, then Allow.'
+      : 'Location permission is off. On iPhone: Settings > Privacy & Security > Location Services > Safari Websites > While Using the App, then tap Current GPS again.';
+    if (IS_ANDROID) return 'Location is blocked for this site. Tap the icon left of the address bar > Permissions > Location > Allow, then tap Current GPS again.';
+    return isStandalone()
+      ? 'Location is blocked for this app. Open the app menu at the top of the window (\u22ef or \u22ee) > App info or Site settings, set Location to Allow, then click Current GPS again.'
+      : 'Location is blocked for this site. Click the icon at the left of the address bar, set Location to Allow, then click Current GPS again.';
+  }
+  if (code === 2 && IS_WINDOWS) return 'Windows could not find your location. Turn on Settings > Privacy & security > Location, including "Let desktop apps access your location", then click Current GPS again.';
+  return 'Could not get your location right now.';
 }
 
 // Quickest route to a position. City-scale accuracy is plenty for air
@@ -344,7 +391,7 @@ function savedHome() {
 }
 
 function saveHomeInLink(lat, lon) {
-  if (isStandalone()) return;
+  if (!IS_IOS || isStandalone()) return;
   const had = savedHome();
   if (had && had.lat === lat && had.lon === lon) return;      // already saved, no need to nag
   try { history.replaceState(null, '', `${location.pathname}${location.search}#home=${lat},${lon}`); } catch {}
@@ -369,7 +416,7 @@ async function ipLocation() {
 // When live GPS is blocked: saved spot, unless the internet connection says
 // you are far away from it (travelling), then that city instead.
 // Returns true if something was shown.
-async function showFallback(ipPromise = ipLocation()) {
+async function showFallback(ipPromise = ipLocation(), denied = true) {
   const home = savedHome();
   const ip = await ipPromise;
   const far = ip && home && kmBetween(home.lat, home.lon, ip.lat, ip.lon) > IP_TRAVEL_KM;
@@ -378,7 +425,7 @@ async function showFallback(ipPromise = ipLocation()) {
     await feedNear(ip.lat, ip.lon, city);
     notice(far
       ? `Live GPS is blocked and your internet connection puts you in ${city}, far from your saved spot, so this shows ${city}. It's city-level, so for an exact reading open the link in Safari.`
-      : `Live GPS is blocked, so this is your rough area (${city}) from your internet connection.`, 'warn');
+      : `${denied ? 'Live location is blocked' : 'Could not get a live location fix'}, so this is your rough area (${city}) from your internet connection.`, 'warn');
     return true;
   }
   if (home) {
@@ -464,7 +511,7 @@ async function loadGPS({ quiet = false } = {}) {
         await feedNear(interim.lat, interim.lon, interim.label);
         hideLoader();
         $('liveText').textContent = 'Locating\u2026';
-        notice(`Getting a precise GPS fix. Showing ${interim.label} for now; this updates by itself.`, 'warn');
+        notice(`Getting your precise location. Showing ${interim.label} for now; this updates by itself.`, 'warn');
       }
       pos = await gpsP;
     }
@@ -472,8 +519,8 @@ async function loadGPS({ quiet = false } = {}) {
     // Air quality doesn't change at that scale, so accuracy is unaffected.
     const lat = round2(pos.coords.latitude);
     const lon = round2(pos.coords.longitude);
-    await feedNear(lat, lon, 'you');
     notice(null);
+    await feedNear(lat, lon, 'you');
     store.set(STORE_LAST, JSON.stringify({ type: 'gps' }));
     store.set(STORE_FIX, JSON.stringify({ lat, lon, at: Date.now() }));
     saveHomeInLink(lat, lon);
@@ -481,8 +528,12 @@ async function loadGPS({ quiet = false } = {}) {
   } catch (e) {
     // iOS often blocks location for home-screen web apps even when Safari has it.
     try {
-      if (!(await showFallback(ipP))) notice(e.message || 'Could not get your location right now.');
-      else lastFetchAt = Date.now();
+      if (!(await showFallback(ipP, !!e.denied))) notice(e.message || 'Could not get your location right now.');
+      else {
+        lastFetchAt = Date.now();
+        // off the iPhone, add how to fix it, so the exact reading can come back
+        if (!IS_IOS && e.message !== 'Could not get your location right now.') notice(`${$('notice').textContent} ${e.message}`, 'warn');
+      }
     } catch (e2) {
       notice(e2.message || e.message);
     }
@@ -573,6 +624,7 @@ function sectionRow(text) {
 function placeRow(p) {
   const li = document.createElement('li');
   li.className = 'flex items-center justify-between gap-3 px-4 py-3 border-b border-white/5 last:border-0 active:bg-white/10 cursor-pointer';
+  li.tabIndex = 0;
   const text = document.createElement('div');
   text.className = 'min-w-0';
   const name = document.createElement('p'); name.className = 'text-sm leading-snug'; name.textContent = p.name;
@@ -607,6 +659,7 @@ function resultRow(text, station, muted = false) {
     badge.style.color = c.text;
     badge.textContent = Number.isFinite(Number(station.aqi)) ? station.aqi : 'off';
     li.appendChild(badge);
+    li.tabIndex = 0;
     li.addEventListener('click', () => {
       $('results').classList.add('hidden');
       $('searchInput').value = '';
@@ -934,15 +987,30 @@ $('searchForm').addEventListener('submit', (e) => {
   clearTimeout(searchTimer);
   doSearch($('searchInput').value);
 });
+// keyboard: Down from the box goes into the results, Up/Down move, Enter opens, Escape closes
+$('searchForm').addEventListener('keydown', (e) => {
+  const rows = [...$('results').querySelectorAll('li[tabindex]')];
+  const at = rows.indexOf(document.activeElement);
+  if (e.key === 'Escape') { $('results').classList.add('hidden'); $('searchInput').focus(); return; }
+  if (!rows.length || $('results').classList.contains('hidden')) return;
+  if (e.key === 'ArrowDown') { e.preventDefault(); rows[Math.min(at + 1, rows.length - 1)].focus(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); at <= 0 ? $('searchInput').focus() : rows[at - 1].focus(); }
+  else if (e.key === 'Enter' && at >= 0) { e.preventDefault(); rows[at].click(); }
+});
 // close the dropdown when tapping elsewhere
 document.addEventListener('click', (e) => {
   if (!$('searchForm').contains(e.target)) $('results').classList.add('hidden');
 });
 
 // auto refresh: on a timer, and when the app comes back to the foreground
-setInterval(() => { if (document.visibilityState === 'visible' && lastLoad) lastLoad(); }, AUTO_REFRESH_MS);
+function autoRefresh() {
+  if (!lastLoad || background) return;
+  background = true;
+  Promise.resolve(lastLoad()).finally(() => { background = false; });
+}
+setInterval(() => { if (document.visibilityState === 'visible') autoRefresh(); }, AUTO_REFRESH_MS);
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && lastLoad && Date.now() - lastFetchAt > 5 * 60 * 1000) lastLoad();
+  if (document.visibilityState === 'visible' && Date.now() - lastFetchAt > 5 * 60 * 1000) autoRefresh();
 });
 
 /* ---------- home-screen icon ----------
@@ -965,8 +1033,29 @@ document.addEventListener('visibilitychange', () => {
   } catch {}
 })();
 
+/* ---------- installable app (Chrome / Edge on Windows, Mac, Android) ---------- */
+if (!IS_IOS) {
+  const m = document.createElement('link');
+  m.rel = 'manifest'; m.href = '/manifest.webmanifest';
+  document.head.appendChild(m);
+}
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();               // show our own button instead of the browser's mini bar
+  installPrompt = e;
+  $('btnInstall').classList.replace('hidden', 'flex');
+});
+window.addEventListener('appinstalled', () => { installPrompt = null; $('btnInstall').classList.replace('flex', 'hidden'); });
+$('btnInstall').addEventListener('click', async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  await installPrompt.userChoice.catch(() => null);
+  installPrompt = null;
+  $('btnInstall').classList.replace('flex', 'hidden');
+});
+
 /* ---------- start ---------- */
-// true when opened from the iPhone home screen (fullscreen web app)
+// true when opened as an installed app: iPhone home screen, or a Chrome/Edge app window
 function isStandalone() {
   return window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
 }
@@ -1005,7 +1094,7 @@ async function start() {
   // Home-screen app on iPhone: iOS often refuses a location request made
   // automatically on open, without showing the Allow popup. So only ask
   // when the user taps Current GPS, unless permission is already granted.
-  if (isStandalone() && (await locationPermission()) !== 'granted') {
+  if (IS_IOS && isStandalone() && (await locationPermission()) !== 'granted') {
     // icon was added with a saved spot: show it straight away, live GPS still on tap
     if (savedHome()) {
       setActiveChip('gps');
