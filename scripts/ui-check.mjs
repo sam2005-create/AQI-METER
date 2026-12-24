@@ -83,14 +83,25 @@ try {
     await p.shot('1-gps-ready');
     report(ms !== null, 'first visit, GPS ready', `${ms} ms · ${s.label} · AQI ${s.aqi} · ${s.area || 'no area line'}`);
 
-    /* 1b. coming back: last reading painted at once, then refreshed */
+    /* 1b. coming back: last reading painted at once, then refreshed.
+       Timed inside the page, from the moment the HTML has arrived, so the
+       network speed of this machine doesn't count. */
+    await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+      new MutationObserver((_, obs) => {
+        const h = document.getElementById('hero');
+        if (h && !h.classList.contains('hidden')) {
+          window.__paint = { at: performance.now() - performance.getEntriesByType('navigation')[0].responseEnd,
+                             live: document.getElementById('liveText').textContent };
+          obs.disconnect();
+        }
+      }).observe(document, { subtree: true, attributes: true, attributeFilter: ['class'] });` });
     const t1 = Date.now();
-    await p.send('Page.reload', { ignoreCache: true });
-    await p.waitFor(`document.readyState !== 'complete' || !document.getElementById('hero').classList.contains('hidden')`, t1, 2000);
-    const painted = await p.waitFor(`!document.getElementById('hero').classList.contains('hidden')`, t1);
-    const s1 = await p.eval(state);
+    await p.send('Page.reload', {});
+    const shown = await p.waitFor(`!!window.__paint`, t1);
+    const paint = await p.eval('window.__paint');
     const fresh = await p.waitFor(`${atYou} && document.getElementById('liveText').textContent !== 'Updating\\u2026'`, t1);
-    report(painted !== null && painted < 1500, 'return visit -> last reading at once', `${painted} ms (shows "${s1.live}") · refreshed at ${fresh} ms`);
+    report(shown !== null && paint.at < 500, 'return visit -> last reading at once',
+      `${Math.round(paint?.at)} ms after the page arrived (shows "${paint?.live}") · fresh reading at ${fresh} ms`);
     p.close();
   }
 
