@@ -78,7 +78,7 @@
     <form id="searchForm" class="relative" autocomplete="off">
       <div class="glass rounded-2xl flex items-center px-3">
         <svg class="w-5 h-5 text-white/40 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="m20 20-3.5-3.5"/></svg>
-        <input id="searchInput" type="search" enterkeyhint="search" placeholder="Search any city or place: Tokyo, London..."
+        <input id="searchInput" type="search" enterkeyhint="search" placeholder="Any city, town or station: Cuttack, Paris..."
                class="bg-transparent w-full px-2 py-3 text-[16px] outline-none" />
       </div>
       <!-- search results dropdown -->
@@ -116,6 +116,7 @@
         <div class="mt-3">
           <span id="sourceBadge" class="inline-block text-[11px] font-medium rounded-full px-2.5 py-1"></span>
           <p id="sourceReason" class="text-xs text-white/50 mt-1.5 leading-snug"></p>
+          <p id="areaLine" class="hidden text-xs text-white/40 mt-1 leading-snug"></p>
           <button id="otherSource" class="hidden mt-2 text-xs text-sky-300 underline underline-offset-2 text-left"></button>
         </div>
 
@@ -191,6 +192,7 @@
     <footer class="mt-6 text-[11px] text-white/30 leading-relaxed px-1">
       <p>Data: <span id="credit">World Air Quality Index Project (waqi.info)</span>.</p>
       <p class="mt-1">Values use the US EPA AQI scale. India's CPCB AQI uses different breakpoints, so numbers on Indian government sites can differ.</p>
+      <p class="mt-1">Place search: Open-Meteo geocoding (GeoNames). Live AQI v<span id="appVersion">1.1.0</span></p>
     </footer>
   </main>
 
@@ -210,6 +212,11 @@
    ========================================================================= */
 const AUTO_REFRESH_MS = 10 * 60 * 1000;   // refresh every 10 minutes while open
 const STORE_LAST = 'aqi.last';           // last place viewed, used if GPS fails
+const STORE_FIX = 'aqi.fix';             // last GPS fix (rounded ~1 km), shown while a new fix comes in
+const STORE_VIEW = 'aqi.view';           // last reading shown, painted straight away on open
+const GPS_PATIENCE_MS = 3000;            // after this, show an approximate spot while GPS keeps trying
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const round2 = (v) => Math.round(v * 100) / 100;
 
 /* ---------- small helpers ---------- */
 const $ = (id) => document.getElementById(id);
@@ -292,7 +299,7 @@ async function run(task, loaderText) {
   }
 }
 
-function getPosition() {
+function getPosition({ timeout, maximumAge }) {
   return new Promise((resolve, reject) => {
     if (!('geolocation' in navigator)) return reject(new Error('This browser has no location support.'));
     navigator.geolocation.getCurrentPosition(resolve, (e) => {
@@ -301,9 +308,29 @@ function getPosition() {
         : isStandalone()
           ? 'iPhone blocked location for the home-screen app (it has its own permission, separate from Safari). Fix: Settings > Privacy & Security > Location Services > Safari Websites > While Using the App. If that is already set, delete this icon, add it again from Safari, open it and tap Current GPS, then Allow.'
           : 'Location permission is off. On iPhone: Settings > Privacy & Security > Location Services > Safari Websites > While Using the App, then tap Current GPS again.';
-      reject(new Error(why));
-    }, { enableHighAccuracy: false, timeout: 12000, maximumAge: 5 * 60 * 1000 });
+      reject(Object.assign(new Error(why), { denied: e.code === 1 }));
+    }, { enableHighAccuracy: false, timeout, maximumAge });
   });
+}
+
+// Quickest route to a position. City-scale accuracy is plenty for air
+// quality, so first take the fix the phone already has from the last
+// 30 minutes (usually instant), and only then wait for a fresh one.
+async function locate() {
+  try {
+    return await getPosition({ timeout: 2500, maximumAge: 30 * 60 * 1000 });
+  } catch (e) {
+    if (e.denied) throw e;
+  }
+  return getPosition({ timeout: 20000, maximumAge: 0 });
+}
+
+// The last GPS fix, if it is recent enough to show while a new one comes in
+function lastFix() {
+  try {
+    const f = JSON.parse(store.get(STORE_FIX) || 'null');
+    return f && Date.now() - f.at < 6 * 3600 * 1000 ? { lat: f.lat, lon: f.lon, label: 'your last GPS spot' } : null;
+  } catch { return null; }
 }
 
 /* ---------- saved spot for the home-screen icon ----------
@@ -342,9 +369,9 @@ async function ipLocation() {
 // When live GPS is blocked: saved spot, unless the internet connection says
 // you are far away from it (travelling), then that city instead.
 // Returns true if something was shown.
-async function showFallback() {
+async function showFallback(ipPromise = ipLocation()) {
   const home = savedHome();
-  const ip = await ipLocation();
+  const ip = await ipPromise;
   const far = ip && home && kmBetween(home.lat, home.lon, ip.lat, ip.lon) > IP_TRAVEL_KM;
   if (ip && (far || !home)) {
     const city = ip.city || 'your area';
@@ -373,14 +400,22 @@ const distText = (km) => km < 1 ? 'under 1 km away' : `${Math.round(km)} km away
 
 // Ask the backend for the best reading at a point, then show it and say
 // which source won and why. The rule itself lives in src/worker.js.
-async function feedNear(lat, lon, placeLabel) {
+const agoText = (h) => h == null ? 'a while ago' : h < 48 ? `${Math.round(h)} h ago` : `${Math.round(h / 24)} days ago`;
+
+// prefetched: an /api/aqi answer already in hand (the saved last view), so nothing is fetched
+async function feedNear(lat, lon, placeLabel, prefetched = null) {
   const display = placeLabel === 'you' ? 'Your location' : placeLabel.charAt(0).toUpperCase() + placeLabel.slice(1);
-  const r = await api(`aqi?lat=${lat}&lon=${lon}`);
+  const r = prefetched || await api(`aqi?lat=${lat}&lon=${lon}`);
+  if (!prefetched) store.set(STORE_VIEW, JSON.stringify({ lat, lon, label: placeLabel, at: Date.now(), r }));
   loadHistory(lat, lon);          // runs in the background; the hero card doesn't wait for it
   const near = r.nearest;
   const maxKm = r.rule?.maxKm ?? 25;
   let station = r.station;
   const model = r.model ? { ...r.model, city: { ...r.model.city, name: display } } : null;
+  // "4 stations within 12 km read 285–400 right now": shows how much the air varies around you
+  const area = r.area && r.area.count > 1
+    ? `${r.area.count} stations within ${Math.max(1, Math.ceil(r.area.km))} km read ${r.area.min}\u2013${r.area.max} right now.`
+    : null;
 
   const showModel = (why) => render(model, `Estimate for ${display}`, {
     kind: 'model', reason: why,
@@ -392,41 +427,68 @@ async function feedNear(lat, lon, placeLabel) {
     render(station, `Nearest station to ${placeLabel} \u00b7 ${distText(near.km)}`, {
       kind: 'waqi',
       reason: near.km <= maxKm
-        ? 'Measured by a ground station near you, the most accurate source here.'
+        ? 'Measured by the nearest ground station that is reporting, the most accurate source here.'
         : `Measured, but ${distText(near.km)}, so it may not match conditions where you are.`,
+      area: near.km <= maxKm ? area : null,
       other: model ? { text: `See Open-Meteo estimate for the exact spot (AQI ${model.aqi})`, action: () => showModel('Model estimate for the exact spot, shown on request.') } : null,
     });
   }
 
   if (r.chosen === 'waqi') return showStation();
   if (r.reason === 'station_stale') {
-    return showModel(`The WAQI station ${distText(near.km)} last reported ${Math.round(r.stationAgeH)} h ago, so this is a model estimate for the exact spot.`);
+    const s = r.stale || { km: near?.km, ageH: r.stationAgeH };
+    return showModel(`The WAQI stations here are not reporting (the nearest, ${distText(s.km)}, last sent a reading ${agoText(s.ageH)}), so this is a model estimate for the exact spot.`);
   }
   return showModel(near
     ? `No WAQI station within ${maxKm} km (the nearest live one is ${Math.round(near.km)} km away), so this is a model estimate for the exact spot.`
     : 'No WAQI station found nearby, so this is a model estimate for the exact spot.');
 }
 
-async function loadGPS() {
+// quiet: something is already on screen (the saved last view), so skip the full-screen spinner
+async function loadGPS({ quiet = false } = {}) {
   setActiveChip('gps');
   lastLoad = loadGPS;
-  await run(async () => {
-    let pos;
-    try {
-      pos = await getPosition();
-    } catch (e) {
-      // iOS often blocks location for home-screen web apps even when Safari has it.
-      if (await showFallback()) return;
-      throw e;
+  notice(null);
+  if (!quiet) showLoader('Finding your location...');
+  const ipP = ipLocation();                 // start now, in case GPS is slow or blocked
+  const gpsP = locate();
+  gpsP.catch(() => {});                     // errors are handled below
+  try {
+    let pos = await Promise.race([gpsP, sleep(GPS_PATIENCE_MS).then(() => null)]);
+    if (!pos) {
+      // GPS is slow (cold start, indoors): show an approximate spot now and keep waiting.
+      const ip = await ipP;
+      const interim = lastFix() || (savedHome() && { ...savedHome(), label: 'your saved spot' })
+        || (ip && { lat: ip.lat, lon: ip.lon, label: ip.city || 'your area' });
+      if (interim) {
+        await feedNear(interim.lat, interim.lon, interim.label);
+        hideLoader();
+        $('liveText').textContent = 'Locating\u2026';
+        notice(`Getting a precise GPS fix. Showing ${interim.label} for now; this updates by itself.`, 'warn');
+      }
+      pos = await gpsP;
     }
     // privacy: round to 2 decimals (about 1 km) before anything leaves the phone.
     // Air quality doesn't change at that scale, so accuracy is unaffected.
-    const lat = Math.round(pos.coords.latitude * 100) / 100;
-    const lon = Math.round(pos.coords.longitude * 100) / 100;
+    const lat = round2(pos.coords.latitude);
+    const lon = round2(pos.coords.longitude);
     await feedNear(lat, lon, 'you');
+    notice(null);
     store.set(STORE_LAST, JSON.stringify({ type: 'gps' }));
+    store.set(STORE_FIX, JSON.stringify({ lat, lon, at: Date.now() }));
     saveHomeInLink(lat, lon);
-  }, 'Finding your location...');
+    lastFetchAt = Date.now();
+  } catch (e) {
+    // iOS often blocks location for home-screen web apps even when Safari has it.
+    try {
+      if (!(await showFallback(ipP))) notice(e.message || 'Could not get your location right now.');
+      else lastFetchAt = Date.now();
+    } catch (e2) {
+      notice(e2.message || e.message);
+    }
+  } finally {
+    hideLoader();
+  }
 }
 
 // For chips that are a fixed point on the map (e.g. Bhubaneswar, which has no WAQI station of its own)
@@ -476,19 +538,56 @@ async function doSearch(q) {
   ul.innerHTML = '';
   ul.appendChild(resultRow('Searching...', null, true));
   ul.classList.remove('hidden');
-  try {
-    const list = await api(`search?q=${encodeURIComponent(q)}`);
-    if (seq !== searchSeq) return;
-    ul.innerHTML = '';
-    if (!list.length) { ul.appendChild(resultRow(`No stations found for "${q}"`, null, true)); return; }
-    // live stations first, then the ones that are offline
-    list.sort((a, b) => Number.isFinite(Number(b.aqi)) - Number.isFinite(Number(a.aqi)));
-    list.slice(0, 15).forEach(s => ul.appendChild(resultRow(s.station?.name || 'Unknown station', s)));
-  } catch (err) {
-    if (seq !== searchSeq) return;
-    ul.innerHTML = '';
-    ul.appendChild(resultRow(err.message, null, true));
+  // Two searches at once: places (any city or town in the world, read at its
+  // exact spot by the same source rule as GPS) and WAQI stations by name.
+  const qs = encodeURIComponent(q);
+  const [pl, st] = await Promise.allSettled([api(`places?q=${qs}`), api(`search?q=${qs}`)]);
+  if (seq !== searchSeq) return;
+  ul.innerHTML = '';
+  const found = pl.status === 'fulfilled' ? pl.value : [];
+  const stations = st.status === 'fulfilled' ? st.value : [];
+  if (found.length) {
+    ul.appendChild(sectionRow('Cities & places'));
+    found.forEach(p => ul.appendChild(placeRow(p)));
   }
+  if (stations.length) {
+    // live stations first, then the ones that are offline
+    stations.sort((a, b) => Number.isFinite(Number(b.aqi)) - Number.isFinite(Number(a.aqi)));
+    ul.appendChild(sectionRow('Monitoring stations'));
+    stations.slice(0, 10).forEach(s => ul.appendChild(resultRow(s.station?.name || 'Unknown station', s)));
+  }
+  if (!found.length && !stations.length) {
+    const failed = pl.status === 'rejected' && st.status === 'rejected';
+    ul.appendChild(resultRow(failed ? (pl.reason?.message || 'Search is not available right now.') : `Nothing found for "${q}"`, null, true));
+  }
+}
+
+function sectionRow(text) {
+  const li = document.createElement('li');
+  li.className = 'px-4 pt-3 pb-1 text-[11px] uppercase tracking-wider text-white/35';
+  li.textContent = text;
+  return li;
+}
+
+// One city/town in the results. Opening it reads the air at that exact point.
+function placeRow(p) {
+  const li = document.createElement('li');
+  li.className = 'flex items-center justify-between gap-3 px-4 py-3 border-b border-white/5 last:border-0 active:bg-white/10 cursor-pointer';
+  const text = document.createElement('div');
+  text.className = 'min-w-0';
+  const name = document.createElement('p'); name.className = 'text-sm leading-snug'; name.textContent = p.name;
+  const where = document.createElement('p'); where.className = 'text-[11px] text-white/40 truncate';
+  where.textContent = [p.region, p.country].filter(Boolean).join(', ');
+  text.append(name, where);
+  const go = document.createElement('span'); go.className = 'shrink-0 text-white/30 text-lg leading-none'; go.textContent = '\u203a';
+  li.append(text, go);
+  li.addEventListener('click', () => {
+    $('results').classList.add('hidden');
+    $('searchInput').value = '';
+    $('searchInput').blur();
+    loadCoords(p.lat, p.lon, p.name, null);
+  });
+  return li;
 }
 
 // One row in the results list. Built with textContent so station names can't inject HTML.
@@ -533,6 +632,8 @@ function render(d, sourceLabel, meta = { kind: 'waqi' }) {
   badge.className = 'inline-block text-[11px] font-medium rounded-full px-2.5 py-1 ' +
     (isModel ? 'bg-amber-400/15 text-amber-200' : 'bg-emerald-400/15 text-emerald-200');
   $('sourceReason').textContent = meta.reason || '';
+  $('areaLine').textContent = meta.area || '';
+  $('areaLine').classList.toggle('hidden', !meta.area);
   const other = $('otherSource');
   if (meta.other) {
     other.textContent = meta.other.text;
@@ -887,6 +988,18 @@ function loadSavedPlace() {
   return loadCoords(20.2961, 85.8245, 'Bhubaneswar', 'bhubaneswar');
 }
 
+// Show the last reading from this phone if it is under an hour old. Returns true if shown.
+async function paintLastView() {
+  let v = null;
+  try { v = JSON.parse(store.get(STORE_VIEW) || 'null'); } catch {}
+  if (!v?.r || Date.now() - v.at > 3600 * 1000) return false;
+  try {
+    await feedNear(v.lat, v.lon, v.label, v.r);
+    $('liveText').textContent = 'Updating\u2026';
+    return true;
+  } catch { return false; }
+}
+
 async function start() {
 
   // Home-screen app on iPhone: iOS often refuses a location request made
@@ -908,8 +1021,12 @@ async function start() {
     return;
   }
 
+  // Paint the last reading straight away (its own "Updated ... ago" line says
+  // how old it is), then fetch a fresh one without a full-screen spinner.
+  const painted = await paintLastView();
+
   // try GPS first; if that fails, fall back to the last place viewed, then Bhubaneswar
-  loadGPS().then(async () => {
+  loadGPS({ quiet: painted }).then(async () => {
     if (!$('hero').classList.contains('hidden')) return;
     const why = $('notice').textContent;
     await loadSavedPlace();

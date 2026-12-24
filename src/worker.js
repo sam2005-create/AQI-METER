@@ -5,6 +5,7 @@
  *   GET /api/aqi?lat=..&lon=..           best reading for a point (station vs model, see RULE)
  *   GET /api/station?uid=..              one WAQI station
  *   GET /api/search?q=..                 WAQI station search
+ *   GET /api/places?q=..                 any city or town worldwide (name, region, country, lat, lon)
  *   GET /api/place?q=..                  best live WAQI station for a city name
  *   GET /api/history?lat=..&lon=..&days= hourly AQI for the last 7 or 30 days
  *   GET /api/whereami                    rough location of the caller (city level)
@@ -16,9 +17,10 @@
 
 import {
   RULE, TTL, json, coord, uidParam, textParam,
-  stationFeed, search, bestForPlace, bestForPoint, whereAmI,
+  stationFeed, search, places, bestForPlace, bestForPoint, whereAmI,
 } from './sources.js';
 import { historyFor, hourlyJob } from './history.js';
+import { VERSION } from './version.js';
 
 export default {
   async fetch(request, env) {
@@ -35,6 +37,8 @@ export default {
           return json(await stationFeed(env, uidParam(p.get('uid'))), { maxAge: TTL.feed });
         case '/api/search':
           return json(await search(env, textParam(p.get('q'))), { maxAge: 3600 });
+        case '/api/places':
+          return json(await places(textParam(p.get('q'))), { maxAge: 86400 });
         case '/api/place':
           return json(await bestForPlace(env, textParam(p.get('q'))), { maxAge: TTL.feed });
         case '/api/history': {
@@ -44,7 +48,7 @@ export default {
         case '/api/whereami':
           return json(whereAmI(request), { private: true });
         case '/api/health':
-          return json({ ok: true, rule: RULE });
+          return json({ ok: true, version: VERSION, rule: RULE });
         default:
           return json({ error: 'Not found.' }, { status: 404 });
       }

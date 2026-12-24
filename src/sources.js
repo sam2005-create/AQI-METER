@@ -71,48 +71,97 @@ export async function bestForPlace(env, q) {
   return stationFeed(env, pick.uid);
 }
 
-// Closest live WAQI station. Two lookups, because each has a blind spot:
+// WAQI lists stations in three different shapes (map scan, geo feed, name
+// search). This turns any of them into one:
+//   { uid, name, aqi (number or null), km from the point, ageH (hours since last reading, or null) }
+export function stationAt(lat, lon, { uid, aqi, sLat, sLon, name, time }) {
+  const n = aqi === null || aqi === undefined || aqi === '' ? NaN : Number(aqi);
+  const t = typeof time === 'number' ? time : time ? Date.parse(time) : NaN;
+  return {
+    uid: Number(uid),
+    name: name || null,
+    aqi: Number.isFinite(n) ? n : null,
+    km: Math.round(kmBetween(lat, lon, Number(sLat), Number(sLon)) * 10) / 10,
+    ageH: Number.isFinite(t) ? Math.round((Date.now() - t) / 360000) / 10 : null,
+  };
+}
+
+// One entry per station, nearest first. When the same station shows up in
+// several lookups, keep the copy that has a reading.
+export function dedupe(list) {
+  const byUid = new Map();
+  for (const s of list) {
+    if (!Number.isFinite(s.uid) || !Number.isFinite(s.km)) continue;
+    const had = byUid.get(s.uid);
+    if (!had || (had.aqi === null && s.aqi !== null)) byUid.set(s.uid, s);
+  }
+  return [...byUid.values()].sort((a, b) => a.km - b.km);
+}
+
+// Every WAQI station around a point. All lookups run at the same time,
+// because each one has a blind spot:
 // - the map scan misses some networks entirely (it returns nothing for Mumbai)
 // - WAQI's geo lookup can jump very far away (Bhubaneswar gave Lhasa)
-// So scan the map first, and if nothing close turns up, also ask the geo
-// lookup and keep whichever station is nearer.
-export async function nearestStation(env, lat, lon) {
-  let best = null;
-  for (const span of [0.5, 1.5, 4]) {
-    const box = [lat - span, lon - span, lat + span, lon + span].map((v) => v.toFixed(2)).join(',');
-    const list = await waqi(env, `v2/map/bounds?latlng=${box}&networks=all`, TTL.bounds);
-    const live = list
-      .filter((s) => Number.isFinite(Number(s.aqi)))
-      .map((s) => ({ uid: s.uid, aqi: Number(s.aqi), km: kmBetween(lat, lon, s.lat, s.lon) }))
-      .sort((a, b) => a.km - b.km);
-    if (live.length) { best = live[0]; break; }
+// - the wide map scan is only there to name the nearest station when none is close
+export async function stationsNear(env, lat, lon) {
+  const box = (span) => [lat - span, lon - span, lat + span, lon + span].map((v) => v.toFixed(2)).join(',');
+  const [close, wide, geo] = await Promise.allSettled([
+    waqi(env, `v2/map/bounds?latlng=${box(0.3)}&networks=all`, TTL.bounds),
+    waqi(env, `v2/map/bounds?latlng=${box(4)}&networks=all`, TTL.bounds),
+    waqi(env, `feed/geo:${lat};${lon}/`, TTL.feed),
+  ]);
+  const list = [];
+  for (const r of [close, wide]) {
+    if (r.status !== 'fulfilled' || !Array.isArray(r.value)) continue;
+    for (const s of r.value) {
+      list.push(stationAt(lat, lon, { uid: s.uid, aqi: s.aqi, sLat: s.lat, sLon: s.lon, name: s.station?.name, time: s.station?.time }));
+    }
   }
-  if (!best || best.km > RULE.maxKm) {
-    try {
-      const g = await waqi(env, `feed/geo:${lat};${lon}/`, TTL.feed);
-      const geo = g.city?.geo;
-      if (Number.isFinite(Number(g.aqi)) && Array.isArray(geo)) {
-        const cand = { uid: g.idx, aqi: Number(g.aqi), km: kmBetween(lat, lon, Number(geo[0]), Number(geo[1])) };
-        if (!best || cand.km < best.km) best = cand;
-      }
-    } catch { /* keep the map result */ }
+  const g = geo.status === 'fulfilled' ? geo.value : null;
+  if (g && Array.isArray(g.city?.geo)) {
+    list.push(stationAt(lat, lon, { uid: g.idx, aqi: g.aqi, sLat: g.city.geo[0], sLon: g.city.geo[1], name: g.city.name, time: g.time?.iso }));
   }
-  // Last try: both lookups above skip some cities (Mumbai again), but name
-  // search finds them. Turn the point into a city name and search that.
-  if (!best || best.km > RULE.maxKm) {
+
+  // Last try: all of the above skip some cities (Mumbai again), but name
+  // search finds them. Only needed when nothing close turned up.
+  if (!dedupe(list).some((s) => s.km <= RULE.maxKm)) {
     try {
       const city = await cityName(lat, lon);
       if (city) {
-        const list = await search(env, city);
-        const live = list
-          .filter((s) => Number.isFinite(Number(s.aqi)) && Array.isArray(s.station?.geo))
-          .map((s) => ({ uid: s.uid, aqi: Number(s.aqi), km: kmBetween(lat, lon, Number(s.station.geo[0]), Number(s.station.geo[1])) }))
-          .sort((a, b) => a.km - b.km);
-        if (live.length && (!best || live[0].km < best.km)) best = live[0];
+        for (const s of await search(env, city)) {
+          if (!Array.isArray(s.station?.geo)) continue;
+          list.push(stationAt(lat, lon, {
+            uid: s.uid, aqi: s.aqi, sLat: s.station.geo[0], sLon: s.station.geo[1], name: s.station.name,
+            time: Number(s.time?.vtime) ? Number(s.time.vtime) * 1000 : null,
+          }));
+        }
       }
     } catch { /* keep what we have */ }
   }
-  return best;
+  return dedupe(list);
+}
+
+// The station part of the source rule, kept free of network calls so it can be tested.
+// - pick:    nearest station that is close AND fresh (the one to show), or null
+// - area:    spread of all close, fresh stations: { count, min, max, km }
+// - stale:   nearest close station when none of them is fresh (explains why the model is used)
+// - nearest: the station to offer as "see nearest station instead"
+export function pickStation(list, rule = RULE) {
+  const close = list.filter((s) => s.km <= rule.maxKm);
+  const fresh = close.filter((s) => s.aqi !== null && s.ageH !== null && s.ageH <= rule.maxAgeH);
+  const live = list.filter((s) => s.aqi !== null);
+  let area = null;
+  if (fresh.length) {
+    const top = fresh.slice(0, 8);
+    const v = top.map((s) => s.aqi);
+    area = { count: top.length, min: Math.min(...v), max: Math.max(...v), km: Math.max(...top.map((s) => s.km)) };
+  }
+  return {
+    pick: fresh[0] || null,
+    area,
+    stale: !fresh.length && close.length ? close[0] : null,
+    nearest: fresh[0] || live[0] || null,
+  };
 }
 
 // City name for a point, from OpenStreetMap's free reverse geocoder.
@@ -211,33 +260,77 @@ export function hoursOld(feed) {
  * Best reading for a point.
  * chosen: 'waqi' | 'model'
  * reason: station_close | station_stale | no_station_near | model_failed
+ * nearest: station used, or the nearest live one (for "see station instead")
+ * area:    spread of all fresh stations within RULE.maxKm, or null
+ * stale:   the close station that was skipped for being old, or null
  */
 export async function bestForPoint(env, lat, lon) {
-  const [nearR, modelR] = await Promise.allSettled([nearestStation(env, lat, lon), openMeteo(lat, lon)]);
-  const nearest = nearR.status === 'fulfilled' ? nearR.value : null;
+  const [listR, modelR] = await Promise.allSettled([stationsNear(env, lat, lon), openMeteo(lat, lon)]);
+  const list = listR.status === 'fulfilled' ? listR.value : [];
   const model = modelR.status === 'fulfilled' ? modelR.value : null;
-  const out = { lat, lon, rule: RULE, nearest, model, station: null, chosen: null, reason: null, stationAgeH: null };
+  const { pick, area, stale, nearest } = pickStation(list);
+  const out = { lat, lon, rule: RULE, nearest, area, stale, model, station: null, chosen: null, reason: null, stationAgeH: null };
+  const ageOf = (feed) => Math.round(hoursOld(feed) * 10) / 10;
 
-  // 1. a close, fresh ground station wins
-  if (nearest && nearest.km <= RULE.maxKm) {
+  // 1. the nearest close, fresh ground station wins
+  if (pick) {
     try {
-      out.station = await stationFeed(env, nearest.uid);
-      out.stationAgeH = Math.round(hoursOld(out.station) * 10) / 10;
+      out.station = await stationFeed(env, pick.uid);
+      out.stationAgeH = ageOf(out.station);
       if (out.stationAgeH <= RULE.maxAgeH || !model) return { ...out, chosen: 'waqi', reason: 'station_close' };
-      return { ...out, chosen: 'model', reason: 'station_stale' };
+      // the station's own feed is older than the map said: treat it as stale
+      return { ...out, chosen: 'model', reason: 'station_stale', area: null, stale: { ...pick, ageH: out.stationAgeH } };
     } catch (e) {
       if (!model) throw e;
     }
   }
   // 2. otherwise the model estimate for the exact point
-  if (model) return { ...out, chosen: 'model', reason: 'no_station_near' };
+  if (model) return { ...out, chosen: 'model', reason: stale ? 'station_stale' : 'no_station_near', stationAgeH: stale?.ageH ?? null };
   // 3. model failed: the far station is better than nothing
   if (nearest) {
     out.station = await stationFeed(env, nearest.uid);
-    out.stationAgeH = Math.round(hoursOld(out.station) * 10) / 10;
+    out.stationAgeH = ageOf(out.station);
     return { ...out, chosen: 'waqi', reason: 'model_failed' };
   }
   throw new HttpError(503, 'No air-quality data for this location right now. Try again in a minute.');
+}
+
+/* ---------------- place search (any city or town in the world) ----------------
+   Open-Meteo's free geocoder (GeoNames data, no key). The app then asks
+   bestForPoint for the place's coordinates, so a city with no station of its
+   own still gets the nearest fresh station or a model estimate for the spot. */
+
+// "Cuttack, Odisha" -> name "Cuttack", hint "odisha" (used to rank matches)
+export function placeQuery(q) {
+  const [name, ...rest] = q.split(',').map((s) => s.trim());
+  return { name, hint: rest.join(' ').toLowerCase() };
+}
+
+export function shapePlaces(results, hint = '') {
+  const places = (results || [])
+    .filter((r) => Number.isFinite(r.latitude) && Number.isFinite(r.longitude))
+    .map((r) => ({
+      name: r.name,
+      region: r.admin1 || null,
+      country: r.country || r.country_code || null,
+      lat: Math.round(r.latitude * 100) / 100,
+      lon: Math.round(r.longitude * 100) / 100,
+      population: r.population || null,
+    }));
+  if (!hint) return places;
+  const hits = (p) => [p.region, p.country].some((s) => s && s.toLowerCase().includes(hint));
+  return [...places.filter(hits), ...places.filter((p) => !hits(p))];
+}
+
+export async function places(q) {
+  const { name, hint } = placeQuery(q);
+  if (name.length < 2) return [];
+  const res = await fetch(
+    `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=10&language=en&format=json`,
+    { cf: { cacheTtl: TTL.search, cacheEverything: true } },
+  );
+  if (!res.ok) throw new HttpError(502, 'Place search did not answer.');
+  return shapePlaces((await res.json()).results, hint).slice(0, 8);
 }
 
 /* ---------------- helpers ---------------- */

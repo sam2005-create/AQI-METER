@@ -1,10 +1,11 @@
 {
   "name": "samarth-aqi",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Live AQI web app with a Cloudflare Worker backend",
-  "main": "index.js",
+  "main": "src/worker.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test \"test/*.test.js\"",
+    "smoke": "node scripts/smoke.mjs",
     "dev": "npm run css && wrangler dev",
     "deploy": "npm run css && wrangler deploy",
     "css": "tailwindcss -c tailwind.config.cjs -i src/tailwind.css -o public/app.css --minify"

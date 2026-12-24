@@ -17,21 +17,23 @@ I'm in Bhubaneswar, and the closest WAQI ground station is about 240 km away in 
 - Lets you switch to the other source with one tap, so you can compare
 - Has a 4 day PM2.5 forecast
 - Draws hourly AQI for the last 7 or 30 days, with tap-to-inspect on the chart
-- Searches any city or WAQI station
+- Finds any city or town in the world, including ones with no station of their own (Cuttack, for example), and reads the air at that spot. WAQI stations can still be searched by name too
+- Says how much the stations around you disagree, like "8 stations within 10 km read 212–360 right now"
+- Opens fast. The last reading shows straight away, and if GPS is slow it shows your rough area first and swaps in the exact spot when the fix comes in
 - Works as a home-screen app on iPhone, including a fix for iOS blocking location in home-screen apps
 
 ## How it picks a source
 
 The rule runs on the server (`bestForPoint` in `src/sources.js`):
 
-1. Find the nearest WAQI station. The WAQI geo feed sometimes jumps far away (it once matched Bhubaneswar to Lhasa), so the backend first scans the map in growing boxes, then tries the geo feed, then reverse geocodes the city with Nominatim and searches WAQI by name.
-2. If that station is within 25 km and reported in the last 3 hours, use it.
+1. Collect every WAQI station around the point. A close map scan, a wide map scan and the geo feed all run at once, since each one misses things (the geo feed once matched Bhubaneswar to Lhasa). If none of them has a station within 25 km, the backend reverse geocodes the city with Nominatim and searches WAQI by name.
+2. Use the nearest station that is within 25 km and reported in the last 3 hours. A dead station next door doesn't hide a working one a few km further out.
 3. Otherwise use the Open-Meteo estimate for the exact point.
 4. If Open-Meteo is down, show the far station with a warning instead of nothing.
 
 The page shows the reason in plain words, for example "No WAQI station within 25 km (the nearest live one is 239 km away), so this is a model estimate for the exact spot."
 
-One thing I found while testing: in November 2026, every WAQI station in Mumbai and Bangalore had been offline since June. The rule handles that on its own. Stale stations get skipped and the model is used.
+One thing I found while testing: in November 2026, every WAQI station in Mumbai and Bangalore had been offline since June. The rule handles that on its own. Stale stations get skipped and the model is used. It happened again on 23 December 2026, when the CPCB feed stopped for Mumbai, Bangalore, Chennai and Hyderabad at once. The page then says the stations there aren't reporting and how long they've been silent.
 
 ## Architecture
 
@@ -40,7 +42,7 @@ iPhone / browser
    │  GET /api/...
    ▼
 Cloudflare Worker (src/worker.js)
-   ├── sources.js   WAQI, Open-Meteo, Nominatim + the source rule
+   ├── sources.js   WAQI, Open-Meteo, Nominatim, place search + the source rule
    ├── history.js   hourly history in D1
    └── public/      the page (one HTML file + prebuilt Tailwind CSS)
 
@@ -56,10 +58,11 @@ The WAQI token is a Worker secret. The page never sees it, and all API calls go 
 | `GET /api/aqi?lat=&lon=` | best reading for a point, the reason, and both sources |
 | `GET /api/station?uid=` | one WAQI station |
 | `GET /api/search?q=` | WAQI station search |
+| `GET /api/places?q=` | any city or town: name, region, country, lat, lon (`Cuttack, Odisha` puts Odisha matches first) |
 | `GET /api/place?q=` | best live station for a city name |
 | `GET /api/history?lat=&lon=&days=7\|30` | hourly AQI points, each marked `waqi` or `model` |
 | `GET /api/whereami` | rough city-level location from Cloudflare's IP data |
-| `GET /api/health` | liveness check |
+| `GET /api/health` | liveness check and app version |
 
 Only GET is allowed. Coordinates and text inputs are validated before anything is sent upstream.
 
@@ -80,7 +83,7 @@ The schema is in `schema.sql`: a `places` table and a `readings` table keyed by 
 
 ## Run it yourself
 
-You need Node 18+ and a free Cloudflare account. Get a WAQI token from https://aqicn.org/data-platform/token/.
+You need Node 22+ and a free Cloudflare account. Get a WAQI token from https://aqicn.org/data-platform/token/.
 
 ```bash
 npm install
@@ -104,10 +107,22 @@ npm run deploy
 
 If you change classes in `public/index.html`, run `npm run css` to rebuild `public/app.css`. The deploy script does this for you.
 
+## Tests
+
+```bash
+npm test                                         # the source rule, offline, with faked WAQI/Open-Meteo answers
+npm run smoke                                    # every endpoint on the live site, with real data
+npm run smoke -- http://127.0.0.1:8787           # same, against wrangler dev
+node scripts/ui-check.mjs http://127.0.0.1:8787  # the page in headless Chrome
+```
+
+The unit tests cover the cases I actually ran into: a fresh station in Delhi, Mumbai's silent stations, Bhubaneswar with nothing nearby, a station whose feed is older than the map says, and Open-Meteo being down. The UI check fakes GPS twice (a fix the phone already has, and an 8 second cold fix), times how long each takes to show a reading, runs a place search, and saves screenshots to `.wrangler/shots/`.
+
 ## Limits
 
 - Numbers use the US EPA AQI scale. India's CPCB scale has different breakpoints, so values on Indian government sites won't match.
 - Model estimates can be well off from ground readings. In Delhi I saw the model at 209 while the station measured 344, so treat model numbers as a rough guide.
+- The model isn't off by a fixed amount, so there's nothing simple to correct. On 24 December 2026 I compared it with 17 fresh stations across India, Nepal and Tibet: the typical station/model ratio was 1.08, but single stations ran from 0.5x to 4.5x, and Delhi's own stations spread from 285 to 400 at the same hour. Scaling the model would add error, so the app shows it as is.
 - I wanted CPCB station data as a third source, but data.gov.in needs Aadhaar verification for an API key, so I left it out.
 
 ## Data sources
@@ -115,5 +130,6 @@ If you change classes in `public/index.html`, run `npm run css` to rebuild `publ
 - [World Air Quality Index Project](https://waqi.info) for ground station readings
 - [Open-Meteo](https://open-meteo.com) air quality and weather APIs (Copernicus CAMS data, CC BY 4.0)
 - [Nominatim / OpenStreetMap](https://nominatim.openstreetmap.org) for place names
+- [Open-Meteo geocoding](https://open-meteo.com/en/docs/geocoding-api) (GeoNames data) for the city and town search
 
 Built by Samarth Srivastava.
