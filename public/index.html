@@ -22,7 +22,7 @@
 
   <style>
     :root { color-scheme: dark; }
-    html, body { background: #0a0a0c; }
+    html { background: #0a0a0c; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
       -webkit-font-smoothing: antialiased;
@@ -57,6 +57,13 @@
     .hist-tab { padding: 2px 10px; border-radius: 9999px; color: rgba(255,255,255,.5); }
     .hist-tab.on { background: rgba(255,255,255,.12); color: #fff; }
     #histTip { pointer-events: none; transition: opacity .12s; }
+    /* page-wide glow in the colour of the current AQI, so wide screens aren't flat black at the sides */
+    #pageGlow { position: fixed; inset: 0; z-index: -1; pointer-events: none; transition: background .8s; }
+    /* laptops and desktops: the history card stretches to the height of the left column, the chart fills it */
+    @media (min-width: 1024px) {
+      #history:not(.hidden) { display: flex; flex-direction: column; flex: 1 1 auto; }
+      #histChart { flex: 1 1 auto; min-height: 240px; }
+    }
     /* mouse and keyboard (Windows, Mac): hover and focus feedback; phones never see it */
     @media (hover: hover) {
       button.glass:hover { background: rgba(255, 255, 255, 0.09); }
@@ -69,7 +76,8 @@
 </head>
 
 <body class="text-white min-h-screen">
-  <main class="max-w-md md:max-w-2xl lg:max-w-6xl mx-auto px-4 lg:px-8 pb-8">
+  <div id="pageGlow"></div>
+  <main class="max-w-md md:max-w-2xl lg:max-w-6xl xl:max-w-7xl 2xl:max-w-[1480px] mx-auto px-4 lg:px-8 pb-8">
 
     <!-- ===== Header ===== -->
     <header class="flex items-center justify-between pt-4 pb-3">
@@ -116,8 +124,9 @@
     <!-- ===== Error / notice banner ===== -->
     <div id="notice" class="hidden mt-4 rounded-2xl px-4 py-3 text-sm border fade-in"></div>
 
-    <div class="lg:grid lg:grid-cols-2 lg:gap-6 lg:items-start">
-    <div class="lg:sticky lg:top-4">
+    <!-- laptops/desktops: reading, pollutants and weather on the left; forecast and history on the right -->
+    <div class="lg:grid lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-6">
+    <div>
     <!-- ===== AQI hero card ===== -->
     <section id="hero" class="hidden relative overflow-hidden glass rounded-3xl p-6 mt-4 fade-in">
       <div id="heroGlow" class="hero-glow"></div>
@@ -173,9 +182,7 @@
         </div>
       </div>
     </section>
-    </div>
 
-    <div>
     <!-- ===== Pollutant breakdown ===== -->
     <section id="pollutants" class="hidden mt-4 fade-in">
       <div class="flex items-baseline justify-between px-1 mb-2">
@@ -187,6 +194,9 @@
 
     <!-- ===== Weather at the station (if reported) ===== -->
     <section id="weather" class="hidden glass rounded-2xl mt-4 px-4 py-3 grid grid-cols-3 text-center fade-in"></section>
+    </div>
+
+    <div class="lg:flex lg:flex-col">
 
     <!-- ===== PM2.5 forecast (if the station has one) ===== -->
     <section id="forecast" class="hidden mt-4 fade-in">
@@ -204,7 +214,7 @@
         </div>
       </div>
       <p id="histSummary" class="text-[12px] text-white/60 mt-2 tabular-nums">Loading...</p>
-      <div id="histChart" class="relative mt-3 select-none h-[180px] lg:h-[240px]" style="touch-action: pan-y;">
+      <div id="histChart" class="relative mt-3 select-none h-[180px] lg:h-auto" style="touch-action: pan-y;">
         <div id="histTip" class="absolute top-0 z-10 opacity-0 rounded-lg bg-black/85 border border-white/10 px-2 py-1 text-[11px] leading-snug whitespace-nowrap"></div>
       </div>
       <p id="histNote" class="text-[10px] text-white/35 mt-2 leading-relaxed"></p>
@@ -707,6 +717,7 @@ function render(d, sourceLabel, meta = { kind: 'waqi' }) {
   $('aqiLabel').textContent = c.label;
   $('aqiAdvice').textContent = c.advice;
   $('heroGlow').style.background = `radial-gradient(circle at 30% 30%, ${c.color}, transparent 60%)`;
+  $('pageGlow').style.background = `radial-gradient(ellipse 55% 45% at 12% 0%, ${c.color}2e, transparent 70%), radial-gradient(ellipse 45% 40% at 92% 8%, ${c.color}1a, transparent 70%)`;
   // the scale bar is drawn so 0-200 fills 40%, 200-300 the next 20%, 300-500 the rest
   const pct = !Number.isFinite(n) ? 0 : n <= 200 ? n / 200 * 40 : n <= 300 ? 40 + (n - 200) / 100 * 20 : Math.min(100, 60 + (n - 300) / 200 * 40);
   $('aqiMarker').style.left = `calc(${pct}% - 8px)`;
@@ -967,11 +978,11 @@ document.querySelectorAll('.hist-tab').forEach(b => b.addEventListener('click', 
   if (hist.lat != null) loadHistory(hist.lat, hist.lon);
 }));
 
-// redraw when the width changes (rotation, window resize)
-let histW = 0;
+// redraw when the size changes (rotation, window resize, the desktop card stretching)
+let histW = 0, histH = 0;
 new ResizeObserver(() => {
-  const w = $('histChart').clientWidth;
-  if (w && w !== histW) { histW = w; if (hist.data) drawHistory(); }
+  const w = $('histChart').clientWidth, h = $('histChart').clientHeight;
+  if (w && (w !== histW || Math.abs(h - histH) > 2)) { histW = w; histH = h; if (hist.data) drawHistory(); }
 }).observe($('histChart'));
 
 /* ---------- events ---------- */
