@@ -63,7 +63,9 @@ export async function waqi(env, path, ttl) {
 // WAQI answers an unknown id with status "ok" and an error object as data,
 // so check the data really is a station before handing it on.
 export async function stationFeed(env, uid) {
-  const d = await waqi(env, `feed/@${uid}/`, TTL.feed);
+  const d = await waqi(env, `feed/@${uid}/`, TTL.feed).catch((e) => {
+    throw /unknown|no such/i.test(e.message) ? new HttpError(404, 'No such station.') : e;
+  });
   if (!d || typeof d !== 'object' || d.status === 'error' || d.idx === undefined) throw new HttpError(404, 'No such station.');
   return d;
 }
@@ -112,7 +114,8 @@ export function dedupe(list) {
 // - WAQI's geo lookup can jump very far away (Bhubaneswar gave Lhasa)
 // - the wide map scan is only there to name the nearest station when none is close
 export async function stationsNear(env, lat, lon) {
-  const box = (span) => [lat - span, lon - span, lat + span, lon + span].map((v) => v.toFixed(2)).join(',');
+  const clampLat = (v) => Math.max(-90, Math.min(90, v));
+  const box = (span) => [clampLat(lat - span), lon - span, clampLat(lat + span), lon + span].map((v) => v.toFixed(2)).join(',');
   const [close, wide, geo] = await Promise.allSettled([
     waqi(env, `v2/map/bounds?latlng=${box(0.3)}&networks=all`, TTL.bounds),
     waqi(env, `v2/map/bounds?latlng=${box(4)}&networks=all`, TTL.bounds),
@@ -267,7 +270,7 @@ export function hoursOld(feed) {
 /**
  * Best reading for a point.
  * chosen: 'waqi' | 'model'
- * reason: station_close | station_stale | no_station_near | model_failed
+ * reason: station_close | station_stale | station_failed | no_station_near | model_failed
  * nearest: station used, or the nearest live one (for "see station instead")
  * area:    spread of all fresh stations within RULE.maxKm, or null
  * stale:   the close station that was skipped for being old, or null
@@ -281,6 +284,7 @@ export async function bestForPoint(env, lat, lon) {
   const ageOf = (feed) => Math.round(hoursOld(feed) * 10) / 10;
 
   // 1. the nearest close, fresh ground station wins
+  let failed = false;
   if (pick) {
     try {
       out.station = await stationFeed(env, pick.uid);
@@ -290,10 +294,14 @@ export async function bestForPoint(env, lat, lon) {
       return { ...out, chosen: 'model', reason: 'station_stale', area: null, stale: { ...pick, ageH: out.stationAgeH } };
     } catch (e) {
       if (!model) throw e;
+      failed = true;                 // the station is close, but its feed didn't load
     }
   }
   // 2. otherwise the model estimate for the exact point
-  if (model) return { ...out, chosen: 'model', reason: stale ? 'station_stale' : 'no_station_near', stationAgeH: stale?.ageH ?? null };
+  if (model) {
+    const reason = failed ? 'station_failed' : stale ? 'station_stale' : 'no_station_near';
+    return { ...out, chosen: 'model', reason, stationAgeH: stale?.ageH ?? null };
+  }
   // 3. model failed: the far station is better than nothing
   if (nearest) {
     out.station = await stationFeed(env, nearest.uid);

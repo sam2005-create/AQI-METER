@@ -53,8 +53,10 @@ function dropPlace(env, id) {
 
 // Fill in the past 30 days from Open-Meteo's hourly model data (marked 'model').
 // Live readings recorded later replace these for the same hour.
-async function backfill(env, place) {
-  if (place.backfilled) return;
+// force: run again for a place filled before, to plug hours the hourly job missed
+// (INSERT OR IGNORE never touches hours that already have a reading).
+async function backfill(env, place, force = false) {
+  if (place.backfilled && !force) return;
   const url = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${place.lat}&longitude=${place.lon}`
     + `&hourly=us_aqi,us_aqi_pm2_5&past_days=${BACKFILL_DAYS}&forecast_days=1&timeformat=unixtime`;
   const res = await fetch(url);
@@ -62,13 +64,15 @@ async function backfill(env, place) {
   const h = (await res.json()).hourly;
   if (!h?.time) return;
 
-  const now = nowS();
+  // only finished hours: the current hour is left for a live reading, so
+  // "this hour has a row" always means a live reading was already taken
+  const thisHour = hourOf(nowS());
   const insert = env.DB.prepare(
     `INSERT OR IGNORE INTO readings (place_id, ts, aqi, pm25, source) VALUES (?1, ?2, ?3, ?4, 'model')`,
   );
   const rows = [];
   h.time.forEach((t, i) => {
-    if (t <= now && Number.isFinite(h.us_aqi[i])) rows.push(insert.bind(place.id, t, h.us_aqi[i], h.us_aqi_pm2_5[i] ?? null));
+    if (t < thisHour && Number.isFinite(h.us_aqi[i])) rows.push(insert.bind(place.id, t, h.us_aqi[i], h.us_aqi_pm2_5[i] ?? null));
   });
   for (let i = 0; i < rows.length; i += 100) await env.DB.batch(rows.slice(i, i + 100));
   await env.DB.prepare('UPDATE places SET backfilled = 1 WHERE id = ?1').bind(place.id).run();
@@ -102,6 +106,9 @@ async function recordFast(env, place) {
       const st = await stationFeed(env, place.station_uid);
       if (hoursOld(st) <= RULE.maxAgeH) return saveReading(env, place.id, 'waqi', st);
     } catch { /* fall through to the model */ }
+    // the remembered station is silent: forget it, so a later run looks for
+    // another close station that is reporting (two full lookups per run)
+    await env.DB.prepare('UPDATE places SET station_uid = NULL WHERE id = ?1').bind(place.id).run();
   }
   const res = await fetch(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${place.lat}&longitude=${place.lon}&current=us_aqi,us_aqi_pm2_5`);
   if (!res.ok) throw new Error(`Open-Meteo ${res.status}`);
@@ -117,15 +124,24 @@ export async function historyFor(env, lat, lon, days) {
   const place = await touchPlace(env, lat, lon);
   await backfill(env, place);
 
-  // a brand-new place has no live reading yet: take one now so the chart reaches the present
+  // no live reading yet this hour (new place, or the cron hasn't run): take one now
+  // so the chart reaches the present. Live model readings count too; before,
+  // places on the model re-ran the full station lookup on every chart load.
   const thisHour = await env.DB.prepare(
-    `SELECT 1 FROM readings WHERE place_id = ?1 AND ts = ?2 AND source != 'model' LIMIT 1`,
+    'SELECT 1 FROM readings WHERE place_id = ?1 AND ts = ?2 LIMIT 1',
   ).bind(place.id, hourOf(nowS())).first();
   if (!thisHour) { try { await recordFull(env, place); } catch { /* the chart still has the backfill */ } }
 
-  const rows = await env.DB.prepare(
+  const read = () => env.DB.prepare(
     'SELECT ts, aqi, pm25, source FROM readings WHERE place_id = ?1 AND ts >= ?2 ORDER BY ts',
   ).bind(place.id, nowS() - days * 86400).all();
+  let rows = await read();
+  // big holes (upstream outage, or the place dropped out of the hourly job for a
+  // while): fill the missing hours from the model archive, then read again
+  if (rows.results.length < days * 24 * 0.9) {
+    await backfill(env, place, true);
+    rows = await read();
+  }
   return { place: place.id, days, trackedSince: place.first_seen, points: rows.results };
 }
 

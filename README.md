@@ -1,6 +1,6 @@
 # Live AQI
 
-A small web app that shows the air quality where you are, made mainly for my iPhone. It runs on Cloudflare Workers, with an hourly history stored in Cloudflare D1.
+A small web app that shows the air quality where you are. I made it for my iPhone first; since v1.2 it also works properly on Windows and other desktop browsers. It runs on Cloudflare Workers, with an hourly history stored in Cloudflare D1.
 
 Live: https://samarth-aqi.samarth0205.workers.dev
 
@@ -17,10 +17,12 @@ I'm in Bhubaneswar, and the closest WAQI ground station is about 240 km away in 
 - Lets you switch to the other source with one tap, so you can compare
 - Has a 4 day PM2.5 forecast
 - Draws hourly AQI for the last 7 or 30 days, with tap-to-inspect on the chart
-- Finds any city or town in the world, including ones with no station of their own (Cuttack, for example), and reads the air at that spot. WAQI stations can still be searched by name too
+- Finds any city or town in the world, including ones with no station of their own (Cuttack, for example), and reads the air at that spot. Names typed in a local script, like दिल्ली or 東京, are looked up on OpenStreetMap. WAQI stations can still be searched by name too
 - Says how much the stations around you disagree, like "8 stations within 10 km read 212–360 right now"
 - Opens fast. The last reading shows straight away, and if GPS is slow it shows your rough area first and swaps in the exact spot when the fix comes in
 - Works as a home-screen app on iPhone, including a fix for iOS blocking location in home-screen apps
+- Fits the screen it's on: one column on a phone, two columns on a laptop or desktop. Chrome and Edge on Windows can install it as an app with the Install app button, and search works from the keyboard
+- If location is blocked, the page says how to turn it back on for that device: iPhone settings, the Android address bar, or the Windows browser and Windows location settings
 
 ## How it picks a source
 
@@ -29,22 +31,24 @@ The rule runs on the server (`bestForPoint` in `src/sources.js`):
 1. Collect every WAQI station around the point. A close map scan, a wide map scan and the geo feed all run at once, since each one misses things (the geo feed once matched Bhubaneswar to Lhasa). If none of them has a station within 25 km, the backend reverse geocodes the city with Nominatim and searches WAQI by name.
 2. Use the nearest station that is within 25 km and reported in the last 3 hours. A dead station next door doesn't hide a working one a few km further out.
 3. Otherwise use the Open-Meteo estimate for the exact point.
-4. If Open-Meteo is down, show the far station with a warning instead of nothing.
+4. If Open-Meteo is down, show the nearest live station within 150 km with a warning instead of nothing.
 
-The page shows the reason in plain words, for example "No WAQI station within 25 km (the nearest live one is 239 km away), so this is a model estimate for the exact spot."
+A station further than 150 km is never offered as "the nearest station". During the December outage, Mumbai's link pointed at a working station 1,133 km away, which said nothing about Mumbai.
+
+The page shows the reason in plain words, for example "No working WAQI station within 150 km, so this is a model estimate for the exact spot." (that one is Cuttack).
 
 One thing I found while testing: in November 2026, every WAQI station in Mumbai and Bangalore had been offline since June. The rule handles that on its own. Stale stations get skipped and the model is used. It happened again on 23 December 2026, when the CPCB feed stopped for Mumbai, Bangalore, Chennai and Hyderabad at once. The page then says the stations there aren't reporting and how long they've been silent.
 
 ## Architecture
 
 ```
-iPhone / browser
+iPhone / Windows / any browser
    │  GET /api/...
    ▼
 Cloudflare Worker (src/worker.js)
    ├── sources.js   WAQI, Open-Meteo, Nominatim, place search + the source rule
    ├── history.js   hourly history in D1
-   └── public/      the page (one HTML file + prebuilt Tailwind CSS)
+   └── public/      the page (one HTML file + prebuilt Tailwind CSS), app manifest and icons
 
 Cron, 7 minutes past every hour → history.js records a reading for each tracked place
 ```
@@ -71,7 +75,8 @@ Only GET is allowed. Coordinates and text inputs are validated before anything i
 - The first time a place is opened, the backend fills in the past 30 days from Open-Meteo's hourly data, so the chart is useful straight away.
 - After that, the cron job stores one reading per hour from whichever source the rule picks.
 - Any place you open gets a history: your GPS spot, a city chip, or a station you searched for (Singapore, Tokyo and so on).
-- It tracks the 12 most recently opened places. Each place remembers its nearest station, so the hourly job needs at most 2 upstream requests per place and stays within the Workers free plan's limit of 50. Readings older than 35 days are deleted.
+- It tracks the 12 most recently opened places. Each place remembers its nearest station, so the hourly job needs at most 2 upstream requests per place and stays within the Workers free plan's limit of 50. If that station goes quiet, the place forgets it and the next run looks for another one. Readings older than 35 days are deleted.
+- If the chart window has big holes (an upstream outage, or a place that dropped out of the hourly job for a while), the missing hours are filled from Open-Meteo's archive when the chart is opened.
 
 The schema is in `schema.sql`: a `places` table and a `readings` table keyed by place and hour.
 
@@ -113,10 +118,10 @@ If you change classes in `public/index.html`, run `npm run css` to rebuild `publ
 npm test                                         # the source rule, offline, with faked WAQI/Open-Meteo answers
 npm run smoke                                    # every endpoint on the live site, with real data
 npm run smoke -- http://127.0.0.1:8787           # same, against wrangler dev
-node scripts/ui-check.mjs http://127.0.0.1:8787  # the page in headless Chrome
+node scripts/ui-check.mjs http://127.0.0.1:8787  # the page in headless Chrome, phone and desktop sizes
 ```
 
-The unit tests cover the cases I actually ran into: a fresh station in Delhi, Mumbai's silent stations, Bhubaneswar with nothing nearby, a station whose feed is older than the map says, and Open-Meteo being down. The UI check fakes GPS twice (a fix the phone already has, and an 8 second cold fix), times how long each takes to show a reading, runs a place search, and saves screenshots to `.wrangler/shots/`.
+The unit tests cover the cases I actually ran into: a fresh station in Delhi, Mumbai's silent stations, Bhubaneswar with nothing nearby, a station whose feed is older than the map says, and Open-Meteo being down. The UI check fakes GPS twice (a fix the phone already has, and an 8 second cold fix), times how long each takes to show a reading, runs a place search, checks the desktop layout, install support, keyboard search and the blocked-location message on Windows, and saves screenshots to `.wrangler/shots/`.
 
 ## Limits
 

@@ -47,12 +47,28 @@ await check('places Cuttack, Odisha', '/api/places?q=Cuttack%2C%20Odisha', (l) =
   return `${l.length} places, first ${l[0].name}, ${l[0].region} (${l[0].lat}, ${l[0].lon})`;
 });
 await check('places Reykjavik', '/api/places?q=Reykjavik', (l) => { must(l[0]?.country === 'Iceland', 'not found'); return `${l[0].name}, ${l[0].country}`; });
+await check('places दिल्ली (Hindi)', `/api/places?q=${encodeURIComponent('दिल्ली')}`, (l) => { must(l[0]?.country === 'India', `first: ${JSON.stringify(l[0])}`); return `${l[0].name}, ${l[0].region}`; });
 await check('stations Paris', '/api/search?q=Paris', (l) => { must(l.length > 0, 'no stations'); return `${l.length} stations`; });
 await check('history Bhubaneswar', '/api/history?lat=20.3&lon=85.82&days=7', (h) => { must(h.points.length > 24, `${h.points.length} points`); return `${h.points.length} hourly points`; });
-{
-  const res = await fetch(`${BASE}/api/aqi?lat=999&lon=0`);
-  if (res.status === 400) console.log(`ok    ${'bad input -> 400'.padEnd(26)}           ${(await res.json()).error}`);
-  else { failed++; console.log(`FAIL  bad input -> 400: got HTTP ${res.status}`); }
+await check('app manifest + icons', '/manifest.webmanifest', (m) => {
+  const man = typeof m === 'string' ? JSON.parse(m) : m;
+  must(man.display === 'standalone' && man.icons?.length >= 2, 'manifest incomplete');
+  return `${man.icons.length} icons`;
+});
+for (const icon of ['/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png', '/icons/icon-32.png']) {
+  const res = await fetch(BASE + icon);
+  const ok = res.ok && res.headers.get('content-type')?.includes('png');
+  if (!ok) failed++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'}  ${icon.padEnd(26)}           HTTP ${res.status}`);
+}
+// wrong input must give a clear error, not a server error
+for (const [name, path, want] of [
+  ['bad input -> 400', '/api/aqi?lat=999&lon=0', 400],
+  ['unknown station -> 404', '/api/station?uid=999999999', 404],
+]) {
+  const res = await fetch(BASE + path);
+  if (res.status === want) console.log(`ok    ${name.padEnd(26)}           ${(await res.json()).error}`);
+  else { failed++; console.log(`FAIL  ${name}: got HTTP ${res.status}`); }
 }
 
 console.log(failed ? `\n${failed} check(s) failed against ${BASE}` : `\nall checks passed against ${BASE}`);

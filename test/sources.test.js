@@ -217,6 +217,19 @@ test('bestForPoint: model down and no close station -> the far station, reason m
   assert.equal(r.station.aqi, 174);
 });
 
+test('bestForPoint: close station whose feed fails -> model, reason station_failed (not "no station near")', async () => {
+  const [lat, lon] = [28.63, 77.22];
+  fakeFetch({
+    bounds: () => [mapEntry(11, lat, lon, 2, 223, 0.4)],
+    feed: () => undefined,                         // the station's own feed doesn't load
+    model: modelBody(300),
+  });
+  const r = await bestForPoint(env, lat, lon);
+  assert.equal(r.chosen, 'model');
+  assert.equal(r.reason, 'station_failed');
+  assert.equal(r.nearest.uid, 11);
+});
+
 test('bestForPoint: everything down -> a clear 503', async () => {
   fakeFetch({ model: undefined });
   await assert.rejects(bestForPoint(env, 0, 0), (e) => e.status === 503);
@@ -276,6 +289,8 @@ test('places: a Latin name with no match does not ask OpenStreetMap', async () =
 test('stationFeed: an unknown id is a clean 404, not an empty card', async () => {
   globalThis.fetch = async () => new Response(JSON.stringify({ status: 'ok', data: { status: 'error', msg: 'Unknown ID' } }));
   await assert.rejects(stationFeed(env, 999999999), (e) => e.status === 404);
+  globalThis.fetch = async () => new Response(JSON.stringify({ status: 'error', data: 'no such station' }));
+  await assert.rejects(stationFeed(env, -1), (e) => e.status === 404);
 });
 
 /* ---------------- version ---------------- */

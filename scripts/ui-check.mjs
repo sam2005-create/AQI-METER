@@ -147,6 +147,51 @@ try {
     report(ms2 !== null, 'open Cuttack -> reading for the spot', `${ms2} ms · ${s.label} · AQI ${s.aqi} · ${s.reason.slice(0, 70)}`);
     p.close();
   }
+
+  /* 4. Windows laptop window (1366x768): two columns, installable, no iPhone tips */
+  {
+    const p = await newPage();
+    await p.send('Storage.clearDataForOrigin', { origin: BASE, storageTypes: 'local_storage' });
+    await p.send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+    await p.send('Emulation.setGeolocationOverride', { latitude: 28.6139, longitude: 77.209, accuracy: 50 });
+    await p.send('Page.navigate', { url: `${BASE}/` });
+    const ms = await p.waitFor(`${heroShown} && ${atYou}`, Date.now());
+    const lay = await p.eval(`(() => {
+      const h = document.getElementById('hero').getBoundingClientRect(), q = document.getElementById('pollutants').getBoundingClientRect();
+      return { sideBySide: h.right <= q.left, wide: document.querySelector('main').getBoundingClientRect().width,
+        manifest: !!document.querySelector('link[rel=manifest]'), notice: document.getElementById('notice').textContent,
+        sideways: document.documentElement.scrollWidth > innerWidth };
+    })()`);
+    const inst = await p.send('Page.getInstallabilityErrors');
+    await p.shot('4-desktop');
+    report(ms !== null && lay.sideBySide && !lay.sideways, 'desktop: two columns, no sideways scroll', `main ${Math.round(lay.wide)} px wide`);
+    report(lay.manifest && !inst.installabilityErrors.length, 'desktop: installable (Chrome/Edge)', inst.installabilityErrors.map((e) => e.errorId).join(', ') || 'no installability errors');
+    report(!/Home Screen|iPhone|Safari/.test(lay.notice), 'desktop: no iPhone-only tips', lay.notice || 'no notice');
+    // keyboard search: type, Down, Enter
+    await p.eval(`document.getElementById('searchInput').focus()`);
+    await p.send('Input.insertText', { text: 'Paris' });
+    await p.waitFor(`document.querySelectorAll('#results li[tabindex]').length > 0`, Date.now());
+    for (const [key, vk] of [['ArrowDown', 40], ['Enter', 13]]) {
+      for (const type of ['keyDown', 'keyUp']) await p.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
+    }
+    const kms = await p.waitFor(`${heroShown} && /Paris/.test(document.getElementById('sourceLabel').textContent)`, Date.now());
+    report(kms !== null, 'desktop: keyboard search (Down, Enter)', `${kms} ms · ${(await p.eval(state)).label}`);
+    p.close();
+  }
+
+  /* 5. Windows, location blocked: rough area + how to fix it in the browser */
+  {
+    await browser.send('Browser.setPermission', { origin: BASE, permission: { name: 'geolocation' }, setting: 'denied' });
+    const p = await newPage();
+    await p.send('Storage.clearDataForOrigin', { origin: BASE, storageTypes: 'local_storage' });
+    await p.send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+    await p.send('Page.navigate', { url: `${BASE}/` });
+    const ms = await p.waitFor(`${heroShown} && document.getElementById('notice').textContent.length > 0`, Date.now());
+    const s = await p.eval(state);
+    report(ms !== null && /address bar/.test(s.notice) && !/iPhone|Safari/.test(s.notice), 'Windows: location blocked -> fix shown', `${ms} ms · ${s.label} · "${s.notice.slice(0, 90)}..."`);
+    await browser.send('Browser.setPermission', { origin: BASE, permission: { name: 'geolocation' }, setting: 'granted' });
+    p.close();
+  }
   browser.close();
 } catch (e) {
   failed++;

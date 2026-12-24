@@ -482,6 +482,9 @@ async function feedNear(lat, lon, placeLabel, prefetched = null) {
   }
 
   if (r.chosen === 'waqi') return showStation();
+  if (r.reason === 'station_failed' && near) {
+    return showModel(`The nearest station (${distText(near.km)}) did not answer just now, so this is a model estimate for the exact spot. Refresh in a minute to try the station again.`);
+  }
   if (r.reason === 'station_stale') {
     const s = r.stale || { km: near?.km, ageH: r.stationAgeH };
     return showModel(`The WAQI stations here are not reporting (the nearest, ${distText(s.km)}, last sent a reading ${agoText(s.ageH)}), so this is a model estimate for the exact spot.`);
@@ -528,8 +531,11 @@ async function loadGPS({ quiet = false } = {}) {
   } catch (e) {
     // iOS often blocks location for home-screen web apps even when Safari has it.
     try {
-      if (!(await showFallback(ipP, !!e.denied))) notice(e.message || 'Could not get your location right now.');
-      else {
+      if (!(await showFallback(ipP, !!e.denied))) {
+        notice(e.message || 'Could not get your location right now.');
+        // a reading painted from last time stays up, but must not claim it is updating
+        if (/Updating|Locating/.test($('liveText').textContent)) $('liveText').textContent = 'Not updated';
+      } else {
         lastFetchAt = Date.now();
         // off the iPhone, add how to fix it, so the exact reading can come back
         if (!IS_IOS && e.message !== 'Could not get your location right now.') notice(`${$('notice').textContent} ${e.message}`, 'warn');
@@ -572,7 +578,7 @@ async function loadPlace(keyword, chip) {
     // city chips use a fixed point, so the "best station" changing doesn't start a new history
     const fixed = CITY_POINTS[keyword];
     fixed ? loadHistory(fixed[0], fixed[1]) : historyForFeed(data);
-    render(data, `Best live station for ${keyword}`, { kind: 'waqi', reason: 'Measured by the most recently reporting WAQI station for this city.' });
+    render(data, `Best live station for ${keyword.charAt(0).toUpperCase() + keyword.slice(1)}`, { kind: 'waqi', reason: 'Measured by the most recently reporting WAQI station for this city.' });
     store.set(STORE_LAST, JSON.stringify({ type: 'place', keyword, chip }));
   });
 }
@@ -584,7 +590,7 @@ let searchSeq = 0;      // ignore responses from older keystrokes
 async function doSearch(q) {
   const ul = $('results');
   q = q.trim();
-  if (q.length < 2) { ul.classList.add('hidden'); return; }
+  if (q.length < 2) { ++searchSeq; ul.classList.add('hidden'); return; }   // and drop any search still on its way
   const seq = ++searchSeq;
   ul.innerHTML = '';
   ul.appendChild(resultRow('Searching...', null, true));
@@ -975,7 +981,7 @@ document.querySelectorAll('.chip').forEach(btn => btn.addEventListener('click', 
   const k = btn.dataset.chip;
   if (k === 'gps') loadGPS();
   else if (k === 'bhubaneswar') loadCoords(20.2961, 85.8245, 'Bhubaneswar', 'bhubaneswar');
-  else if (k === 'delhi') loadPlace('delhi', 'delhi');
+  else if (k === 'delhi') loadCoords(28.63, 77.22, 'Delhi', 'delhi');     // same nearest-working-station rule as GPS
 }));
 
 $('searchInput').addEventListener('input', (e) => {
@@ -1072,6 +1078,7 @@ function loadSavedPlace() {
   let last = null;
   try { last = JSON.parse(store.get(STORE_LAST) || 'null'); } catch {}
   if (last?.type === 'uid') return loadStation(last.uid, last.chip);
+  if (last?.type === 'place' && last.keyword === 'delhi') return loadCoords(28.63, 77.22, 'Delhi', 'delhi');   // saved before v1.2
   if (last?.type === 'place') return loadPlace(last.keyword, last.chip);
   if (last?.type === 'coords') return loadCoords(last.lat, last.lon, last.label, last.chip);
   return loadCoords(20.2961, 85.8245, 'Bhubaneswar', 'bhubaneswar');
