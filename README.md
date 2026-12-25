@@ -130,6 +130,25 @@ The unit tests cover the cases I actually ran into: a fresh station in Delhi, Mu
 - The model isn't off by a fixed amount, so there's nothing simple to correct. On 24 December 2026 I compared it with 17 fresh stations across India, Nepal and Tibet: the typical station/model ratio was 1.08, but single stations ran from 0.5x to 4.5x, and Delhi's own stations spread from 285 to 400 at the same hour. Scaling the model would add error, so the app shows it as is.
 - I wanted CPCB station data as a third source, but data.gov.in needs Aadhaar verification for an API key, so I left it out.
 
+## Versions
+
+1.2.0 (25 December 2026)
+- Works on Windows and other desktop browsers. On a laptop the page splits into two columns and uses the full width, so there are no empty black bands at the sides. The background picks up a faint glow in the current AQI colour.
+- Chrome and Edge can install it as an app. Search works with the arrow keys and Enter.
+- When location is blocked, the message now explains the fix for the device you're on instead of always giving iPhone steps.
+- Search understands local scripts. Type दिल्ली or 東京 and OpenStreetMap finds it.
+- History fills its own gaps, and only stores hours that have finished.
+- No more spinner flash on auto refresh.
+- A station that stops answering is dropped and the app falls back to the model. Asking for a station that doesn't exist returns a proper 404.
+
+1.1.1
+- In Mumbai, "see nearest station" pointed to one 1,133 km away. Stations more than 150 km off are no longer offered.
+
+1.1.0
+- Faster location: the last reading shows at once, then your rough area, then the exact spot.
+- Worldwide search.
+- Uses the nearest station that has reported in the last 3 hours, and unit tests for that rule.
+
 ## Data sources
 
 - [World Air Quality Index Project](https://waqi.info) for ground station readings
