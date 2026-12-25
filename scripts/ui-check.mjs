@@ -155,9 +155,9 @@ try {
     await p.send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
     await p.send('Emulation.setGeolocationOverride', { latitude: 28.6139, longitude: 77.209, accuracy: 50 });
     await p.send('Page.navigate', { url: `${BASE}/` });
-    const ms = await p.waitFor(`${heroShown} && ${atYou}`, Date.now());
+    const ms = await p.waitFor(`${heroShown} && ${atYou} && !document.getElementById('forecast').classList.contains('hidden')`, Date.now());
     const lay = await p.eval(`(() => {
-      const h = document.getElementById('hero').getBoundingClientRect(), q = document.getElementById('pollutants').getBoundingClientRect();
+      const h = document.getElementById('hero').getBoundingClientRect(), q = document.getElementById('forecast').getBoundingClientRect();
       return { sideBySide: h.right <= q.left, wide: document.querySelector('main').getBoundingClientRect().width,
         manifest: !!document.querySelector('link[rel=manifest]'), notice: document.getElementById('notice').textContent,
         sideways: document.documentElement.scrollWidth > innerWidth };
